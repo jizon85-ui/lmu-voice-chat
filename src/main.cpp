@@ -42,10 +42,10 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.1.0"
+#define APP_VERSION L"1.2.0"
 #define IDR_VAD 101
-enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED };
-enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST };
+enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED };
+enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE };
 enum { TIMER_KEYS = 1, TIMER_HIDE = 2 };
 
 static const int RATE = 16000, MAX_SECONDS = 20, HOLD_MS = 500;
@@ -315,33 +315,58 @@ static bool newer(const wstring &a, const wstring &b) {   // a가 b보다 새 �
     for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] > y[i];
     return false;
 }
-static void updater() {
+static std::mutex updMutex; static string updVer, updSum;   // 찾아 둔 새 버전
+static wstring updBase() { return iniGet(L"update_url", L"https://raw.githubusercontent.com/jizon85-ui/lmu-voice-chat/main/release"); }
+static bool checkUpdate(string &ver, string &sum) {
+    Http r = http(L"GET", updBase() + L"/version.txt", "", nullptr, 6000);
+    if (r.status != 200) { logFile(L"업데이트 확인 실패: HTTP " + std::to_wstring(r.status) + L", 오류 " + std::to_wstring(r.error)); return false; }
+    char v[32] = "", h[80] = "";
+    if (sscanf(r.body.c_str(), "%31s %79s", v, h) != 2 || strlen(h) != 64) { logFile(L"업데이트 정보를 읽을 수 없습니다."); return false; }
+    ver = v; sum = h;
+    return newer(W(ver), APP_VERSION);
+}
+static bool installUpdate(const string &ver, const string &sum) {
     wchar_t self[MAX_PATH * 4]; GetModuleFileNameW(nullptr, self, MAX_PATH * 4);
     wstring exe = self, old = exe + L".old", fresh = exe + L".new";
-    DeleteFileW(old.c_str()); DeleteFileW(fresh.c_str());
-    wstring base = iniGet(L"update_url", L"https://raw.githubusercontent.com/jizon85-ui/lmu-voice-chat/main/release");
-    if (justUpdated || iniGet(L"update", L"1") != L"1") return;
-    Http r = http(L"GET", base + L"/version.txt", "", nullptr, 6000);
-    if (r.status != 200) { logFile(L"업데이트 확인 실패: HTTP " + std::to_wstring(r.status) + L", 오류 " + std::to_wstring(r.error)); return; }
-    char ver[32] = "", sum[80] = "";
-    if (sscanf(r.body.c_str(), "%31s %79s", ver, sum) != 2 || strlen(sum) != 64) { logFile(L"업데이트 정보를 읽을 수 없습니다."); return; }
-    if (!newer(W(ver), APP_VERSION)) { logFile(L"최신 버전입니다 (" APP_VERSION L")."); return; }
-    uiLog(L"새 버전 " + W(ver) + L"을 내려받습니다.");
+    uiLog(L"새 버전(" + W(ver) + L")을 내려받습니다.");
     FILE *f = _wfopen(fresh.c_str(), L"wb");
-    if (!f) { logFile(L"업데이트 파일을 저장할 수 없습니다."); return; }
+    if (!f) { uiLog(L"업데이트 파일을 저장할 수 없습니다. 앱 폴더에 쓸 수 있는지 확인해 주세요."); return false; }
     Hash h(true); uint64_t got = 0; bool ok = true, mz = false;
-    r = http(L"GET", base + L"/LMUVoiceChat.exe", "", nullptr, 20000, [&](const char *p, size_t n, uint64_t) {
+    Http r = http(L"GET", updBase() + L"/LMUVoiceChat.exe", "", nullptr, 20000, [&](const char *p, size_t n, uint64_t) {
         if (!got) mz = n > 2 && p[0] == 'M' && p[1] == 'Z';
         ok = ok && fwrite(p, 1, n, f) == n; h.add(p, n); got += n; return ok && got < (64u << 20);
     });
     fclose(f);
     if (r.status != 200 || !ok || !mz || h.hex() != sum) {
-        DeleteFileW(fresh.c_str()); uiLog(L"새 버전을 받지 못해 지금 버전을 계속 씁니다."); logFile(L"업데이트 검증 실패: HTTP " + std::to_wstring(r.status) + L", 크기 " + std::to_wstring(got)); return;
+        DeleteFileW(fresh.c_str()); uiLog(L"새 버전을 받지 못해 지금 버전을 계속 씁니다."); logFile(L"업데이트 검증 실패: HTTP " + std::to_wstring(r.status) + L", 크기 " + std::to_wstring(got)); return false;
     }
-    if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(fresh.c_str()); logFile(L"업데이트 교체 실패 " + std::to_wstring(GetLastError())); return; }
-    if (!MoveFileExW(fresh.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) { MoveFileExW(old.c_str(), exe.c_str(), 0); logFile(L"업데이트 교체 실패 " + std::to_wstring(GetLastError())); return; }
-    uiLog(L"새 버전 " + W(ver) + L"을 설치했습니다.");
-    PostMessageW(hMain, WM_APP_UPDATED, 0, 0);
+    DeleteFileW(old.c_str());
+    if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(fresh.c_str()); uiLog(L"업데이트 파일을 교체하지 못했습니다."); logFile(L"업데이트 교체 실패 " + std::to_wstring(GetLastError())); return false; }
+    if (!MoveFileExW(fresh.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) { MoveFileExW(old.c_str(), exe.c_str(), 0); uiLog(L"업데이트 파일을 교체하지 못했습니다."); logFile(L"업데이트 교체 실패 " + std::to_wstring(GetLastError())); return false; }
+    uiLog(L"새 버전(" + W(ver) + L")을 설치했습니다.");
+    return true;
+}
+static void installPending() {   // 업데이트 버튼을 눌렀을 때
+    string ver, sum; { std::lock_guard<std::mutex> l(updMutex); ver = updVer; sum = updSum; }
+    PostMessageW(hMain, !ver.empty() && installUpdate(ver, sum) ? WM_APP_UPDATED : WM_APP_UPDATE_FAILED, 1, 0);
+}
+static void updater() {
+    wchar_t self[MAX_PATH * 4]; GetModuleFileNameW(nullptr, self, MAX_PATH * 4);
+    DeleteFileW((wstring(self) + L".old").c_str()); DeleteFileW((wstring(self) + L".new").c_str());
+    if (iniGet(L"update", L"1") != L"1") return;
+    string ver, sum;
+    // 켤 때: 새 버전이 있으면 바로 설치하고 다시 켠다
+    if (!justUpdated && checkUpdate(ver, sum)) { if (installUpdate(ver, sum)) { PostMessageW(hMain, WM_APP_UPDATED, 0, 0); return; } }
+    else if (!justUpdated) logFile(L"업데이트 확인: 지금 버전 " APP_VERSION);
+    // 켜져 있는 동안: 주기적으로 확인하고, 있으면 버튼으로 알린다
+    int every = std::max(1, _wtoi(iniGet(L"update_minutes", L"10").c_str())) * 60;
+    wchar_t e[16]; if (GetEnvironmentVariableW(L"LMUVC_UPDATE_SECONDS", e, 16)) every = std::max(1, _wtoi(e));   // 자동 테스트용
+    for (;;) {
+        for (int i = 0; i < every * 10; i++) { if (quitting) return; Sleep(100); }
+        if (!checkUpdate(ver, sum)) continue;
+        bool fresh; { std::lock_guard<std::mutex> l(updMutex); fresh = updVer != ver; updVer = ver; updSum = sum; }
+        if (fresh) { uiLog(L"새 버전(" + W(ver) + L")이 있습니다. 위쪽의 업데이트 버튼을 누르면 설치합니다."); PostMessageW(hMain, WM_APP_UPDATE_FOUND, 0, 0); }
+    }
 }
 static bool downloadModel(const ModelInfo &m) {
     CreateDirectoryW((DIR + L"models").c_str(), nullptr);
@@ -937,7 +962,7 @@ static void pollKeys() {
 }
 
 // ------------------------------------------------------------------ 창
-static HWND hBtnText, hMic, hWait, hSpeak, hOv, hTest, hVol, hModel, hProg, hLog, hKey, hOut;
+static HWND hBtnText, hMic, hWait, hSpeak, hOv, hTest, hVol, hModel, hProg, hLog, hKey, hOut, hUpdate;
 static HFONT font, fontBold, fontTitle; static int dpi = 96;
 static HICON iconBig; static wstring statusText = L"시작하는 중"; static int gameUp = -1;
 static const COLORREF C_BG = RGB(13, 12, 32), C_PANEL = RGB(22, 21, 48), C_LINE = RGB(46, 44, 86), C_TEXT = RGB(232, 236, 244),
@@ -983,6 +1008,7 @@ static void buildUi() {
     font = mkFont(9, FW_NORMAL); fontBold = mkFont(9, FW_SEMIBOLD); fontTitle = mkFont(15, FW_BOLD);
     brBg = CreateSolidBrush(C_BG); brPanel = CreateSolidBrush(C_PANEL);
     iconBig = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, S(52), S(52), 0);
+    hUpdate = ctl(L"BUTTON", L"업데이트", BS_OWNERDRAW | WS_TABSTOP, 410, 54, 130, 28, ID_UPDATE); ShowWindow(hUpdate, SW_HIDE);
     hProg = ctl(PROGRESS_CLASSW, L"", PBS_SMOOTH, 0, 92, 560, 4); ShowWindow(hProg, SW_HIDE);
     darkControl(hProg, L""); SendMessageW(hProg, PBM_SETBARCOLOR, 0, C_ACCENT); SendMessageW(hProg, PBM_SETBKCOLOR, 0, C_PANEL);
     ctl(L"STATIC", L"말하기 버튼", 0, 24, 120, 94, 20);
@@ -1097,7 +1123,8 @@ static void drawItem(DRAWITEMSTRUCT *d) {
         if (focus) { RECT f{w + S(8), r.bottom - S(3), r.right, r.bottom - S(2)}; HBRUSH b = CreateSolidBrush(C_LINE); FillRect(dc, &f, b); DeleteObject(b); }
         return;
     }
-    bool primary = d->CtlID == ID_KEY_SAVE;
+    bool primary = d->CtlID == ID_KEY_SAVE || d->CtlID == ID_UPDATE;
+    if (d->itemState & ODS_DISABLED) primary = false;
     COLORREF fill = primary ? (down ? RGB(150, 240, 255) : C_ACCENT) : (down ? C_LINE : C_PANEL);
     roundBox(dc, r, S(10), fill, primary ? fill : focus ? C_MUTED : C_LINE);
     SelectObject(dc, fontBold); SetTextColor(dc, primary ? C_BG : C_TEXT);
@@ -1185,6 +1212,10 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (id == ID_MIC && ev == CBN_SELCHANGE) { wstring t = SendMessageW(hMic, CB_GETCURSEL, 0, 0) == 0 ? L"" : comboText(hMic); { std::lock_guard<std::mutex> g(cfg.m); cfg.mic = t; } iniSet(L"mic", t); }
         else if (id == ID_OUT && ev == CBN_SELCHANGE) { wstring t = SendMessageW(hOut, CB_GETCURSEL, 0, 0) == 0 ? L"" : comboText(hOut); { std::lock_guard<std::mutex> g(cfg.m); cfg.out = t; } iniSet(L"out", t); wantSoundTest = true; }
         else if (id == ID_SOUND_TEST && ev == BN_CLICKED) wantSoundTest = true;
+        else if (id == ID_UPDATE && ev == BN_CLICKED) {
+            if (busy) { MessageBoxW(h, L"말하기가 끝난 뒤에 눌러 주세요.", APP_NAME, MB_ICONINFORMATION); return 0; }
+            EnableWindow(hUpdate, FALSE); SetWindowTextW(hUpdate, L"업데이트 중"); std::thread(installPending).detach();
+        }
         else if (id == ID_WAIT && ev == CBN_SELCHANGE) { cfg.wait = _wtoi(comboText(hWait).c_str()); iniSet(L"wait", std::to_wstring(cfg.wait)); }
         else if (id == ID_MODEL && ev == CBN_SELCHANGE) {
             const wchar_t *keys[] = {L"gemini", L"turbo", L"small"};
@@ -1212,7 +1243,12 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else { ShowWindow(hProg, SW_SHOWNA); SendMessageW(hProg, PBM_SETPOS, w, 0); statusText = L"음성 인식 모델을 내려받는 중 " + std::to_wstring((int)w) + L"% (처음 한 번만)"; repaintHeader(); }
         return 0;
     case WM_APP_GAME: gameUp = (int)w; repaintHeader(); logFile(w ? L"게임 연결됨" : L"게임 연결 안 됨"); return 0;
+    case WM_APP_UPDATE_FOUND: {
+        string v; { std::lock_guard<std::mutex> g(updMutex); v = updVer; }
+        SetWindowTextW(hUpdate, (L"업데이트 v" + W(v)).c_str()); EnableWindow(hUpdate, TRUE); ShowWindow(hUpdate, SW_SHOWNA); InvalidateRect(hUpdate, nullptr, FALSE); return 0; }
+    case WM_APP_UPDATE_FAILED: SetWindowTextW(hUpdate, L"다시 시도"); EnableWindow(hUpdate, TRUE); InvalidateRect(hUpdate, nullptr, FALSE); return 0;
     case WM_APP_UPDATED: {   // 말하는 중이 아니면 바로 새 버전으로 다시 켠다. 아니면 다음에 켤 때 적용된다
+        ShowWindow(hUpdate, SW_HIDE);
         if (busy) { uiLog(L"다음에 앱을 켜면 새 버전으로 실행됩니다."); return 0; }
         wchar_t self[MAX_PATH * 4]; GetModuleFileNameW(nullptr, self, MAX_PATH * 4);
         wstring cmd = L"\"" + wstring(self) + L"\" --updated"; STARTUPINFOW si{}; si.cb = sizeof si; PROCESS_INFORMATION pi{};

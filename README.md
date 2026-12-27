@@ -22,7 +22,7 @@ Le Mans Ultimate에서 버튼을 누르고 말하면, 영어 채팅 문장으로
 
 ## 자동 업데이트
 
-앱을 켤 때 이 저장소의 `release/version.txt`를 확인하고, 새 버전이 있으면 `release/LMUVoiceChat.exe`를 받아 SHA-256을 검증한 뒤 교체하고 다시 켭니다. `settings.ini`에 `update=0`을 적으면 끕니다.
+앱을 켤 때, 그리고 켜져 있는 동안 10분마다 이 저장소의 `release/version.txt`를 확인하고, 새 버전이 있으면 `release/LMUVoiceChat.exe`를 받아 SHA-256을 검증한 뒤 교체하고 다시 켭니다. 켜져 있는 동안 찾은 새 버전은 창 위쪽의 업데이트 버튼으로 알리고, 버튼을 누르면 설치합니다. `settings.ini`에 `update=0`을 적으면 끕니다.
 
 새 버전을 낼 때는 `src/main.cpp`의 `APP_VERSION`을 올려 빌드하고, exe와 `version.txt`(`버전 SHA256`)를 함께 올립니다.
 
