@@ -44,11 +44,11 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.2.4"
+#define APP_VERSION L"1.2.5"
 #define IDR_VAD 101
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED };
-enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE };
-enum { TIMER_KEYS = 1, TIMER_HIDE = 2 };
+enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE, ID_KEEPMIC };
+enum { TIMER_KEYS = 1, TIMER_HIDE = 2, TIMER_PLACE = 3 };
 
 static const int RATE = 16000, MAX_SECONDS = 20, HOLD_MS = 500;
 
@@ -100,7 +100,7 @@ struct Config {
     wstring mic, out, model = L"gemini", translateUrl, geminiUrl, geminiModel, fakeWav;   // model: gemini, turbo, small
     string key;   // 제미나이 API 키. 파일에는 Windows 계정으로 암호화해서 저장한다
     int wait = 8, volume = 70, port = 6397;
-    bool speak = true, overlay = true, test = false;
+    bool speak = true, overlay = true, test = false, keepMic = false;
 } cfg;
 static wstring iniPath() { return DIR + L"settings.ini"; }
 static wstring iniGet(const wchar_t *k, const wchar_t *d) {
@@ -146,6 +146,7 @@ static void loadConfig() {
     cfg.speak = iniGet(L"speak", L"1") == L"1";
     cfg.overlay = iniGet(L"overlay", L"1") == L"1";
     cfg.test = iniGet(L"test", L"0") == L"1";
+    cfg.keepMic = iniGet(L"keep_mic", L"0") == L"1";
     cfg.translateUrl = iniGet(L"translate_url", L"https://translate.googleapis.com");
     wchar_t e[512];   // 아래 둘은 자동 테스트용
     if (GetEnvironmentVariableW(L"LMUVC_FAKE_WAV", e, 512)) cfg.fakeWav = e;
@@ -615,26 +616,31 @@ static UINT outId() {
         for (UINT i = 0; i < waveOutGetNumDevs(); i++) { WAVEOUTCAPSW c; if (!waveOutGetDevCapsW(i, &c, sizeof c) && cfg.out == c.szPname) return i; }
     return WAVE_MAPPER;
 }
+// 신호음은 한 번 연 출력을 계속 쓴다. 소리마다 장치를 여닫으면 바로 뒤에 나오는 안내 음성과 겹쳐 끊길 수 있다.
 static void beep(std::initializer_list<int> tones) {
-    auto pcm = std::make_shared<vector<int16_t>>();
-    double vol = cfg.volume / 100.0 * 0.6;
-    pcm->assign(22050 * 15 / 1000, 0);
+    struct Clip { WAVEHDR h; vector<int16_t> pcm; };
+    static std::mutex m; static HWAVEOUT w; static UINT cur = (UINT)-2; static std::deque<Clip *> clips;
+    std::lock_guard<std::mutex> l(m);
+    UINT dev = outId();
+    if (w && dev != cur) { waveOutReset(w); for (Clip *c : clips) { waveOutUnprepareHeader(w, &c->h, sizeof(WAVEHDR)); delete c; } clips.clear(); waveOutClose(w); w = nullptr; }
+    if (!w) {
+        WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0}; cur = dev;
+        if (waveOutOpen(&w, dev, &f, 0, 0, CALLBACK_NULL) && waveOutOpen(&w, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL)) { w = nullptr; cur = (UINT)-2; return; }
+    }
+    while (!clips.empty() && (clips.front()->h.dwFlags & WHDR_DONE)) { waveOutUnprepareHeader(w, &clips.front()->h, sizeof(WAVEHDR)); delete clips.front(); clips.pop_front(); }
+    Clip *c = new Clip{}; double vol = cfg.volume / 100.0 * 0.6;
+    c->pcm.assign(22050 * 15 / 1000, 0);
     for (int hz : tones) {
         int n = 22050 * 95 / 1000;
         for (int i = 0; i < n; i++) {
             double edge = std::min(1.0, std::min(i, n - 1 - i) / 110.0);
-            pcm->push_back((int16_t)(sin(2 * 3.14159265358979 * hz * i / 22050) * edge * vol * 32767));
+            c->pcm.push_back((int16_t)(sin(2 * 3.14159265358979 * hz * i / 22050) * edge * vol * 32767));
         }
     }
-    UINT dev = outId();
-    std::thread([pcm, dev] {
-        WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0}; HWAVEOUT w;
-        if (waveOutOpen(&w, dev, &f, 0, 0, CALLBACK_NULL) && waveOutOpen(&w, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL)) return;
-        WAVEHDR h{}; h.lpData = (LPSTR)pcm->data(); h.dwBufferLength = (DWORD)pcm->size() * 2;
-        waveOutPrepareHeader(w, &h, sizeof h); waveOutWrite(w, &h, sizeof h);
-        for (int i = 0; i < 300 && !(h.dwFlags & WHDR_DONE); i++) Sleep(10);
-        waveOutReset(w); waveOutUnprepareHeader(w, &h, sizeof h); waveOutClose(w);
-    }).detach();
+    c->h.lpData = (LPSTR)c->pcm.data(); c->h.dwBufferLength = (DWORD)c->pcm.size() * 2;
+    waveOutPrepareHeader(w, &c->h, sizeof(WAVEHDR));
+    if (waveOutWrite(w, &c->h, sizeof(WAVEHDR))) { waveOutUnprepareHeader(w, &c->h, sizeof(WAVEHDR)); delete c; waveOutClose(w); w = nullptr; return; }
+    clips.push_back(c);
 }
 // 출력 장치를 깨워 둔다. 쉬고 있던 장치는 소리가 나오기까지 시간이 걸려서 안내의 앞부분이 잘린다.
 // 들리지 않는 아주 작은 신호를 계속 흘려 두면 장치가 잠들지 않는다.
@@ -685,18 +691,33 @@ struct Speaker {   // Windows 음성. 작업 스레드에서만 쓴다. 안내�
         else v->SetOutput(nullptr, TRUE);
         if (a) a->Release();
     }
+    wstring last; ULONGLONG saidAt = 0; bool retried = true;
     void say(const wstring &ko, const wstring &en = L"") {
         if (!v) return;
         route(); v->SetVolume((USHORT)cfg.volume);
-        wstring x;   // 출력 장치를 깨워 두므로 앞에 무음을 넣지 않고 바로 읽는다
+        wstring x;
         if (!ko.empty()) x += L"<voice required=\"Language=412\">" + xmlText(ko) + L"</voice>";
         if (!en.empty()) x += L"<voice required=\"Language=409\">" + xmlText(en) + L"</voice>";
+        last = ko + (ko.empty() || en.empty() ? L"" : L" ") + en; saidAt = GetTickCount64(); retried = false;
         HRESULT hr = v->Speak(x.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_XML, nullptr);
-        if (FAILED(hr)) hr = v->Speak((ko + L" " + en).c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML, nullptr);
+        if (FAILED(hr)) { retried = true; hr = v->Speak(last.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML, nullptr); }
         if (FAILED(hr)) { wchar_t b[32]; swprintf(b, 32, L"0x%08lX", (unsigned long)hr); uiLog(wstring(L"음성으로 읽지 못했습니다 (") + b + L")."); }
+        logFile(L"읽기: " + last);
     }
-    void stop() { if (v) v->Speak(L"", SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr); }
-    bool done() { if (!v) return true; SPVOICESTATUS st{}; return FAILED(v->GetStatus(&st, nullptr)) || st.dwRunningState == SPRS_DONE; }
+    void stop() { retried = true; if (v) v->Speak(L"", SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr); }
+    // 다 읽었는가. 읽기 시작하자마자 끝났다고 나오면 소리가 나오지 않은 것이므로 평범한 방식으로 한 번 더 읽는다
+    bool done() {
+        if (!v) return true;
+        if (WaitForSingleObject(v->SpeakCompleteEvent(), 0) != WAIT_OBJECT_0) return false;
+        ULONGLONG took = GetTickCount64() - saidAt;
+        if (!retried && took < 150 + 40 * (ULONGLONG)last.size()) {
+            retried = true; logFile(L"읽기가 " + std::to_wstring(took) + L"ms 만에 끝나 다시 읽습니다.");
+            v->Speak(last.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML, nullptr); saidAt = GetTickCount64();
+            return false;
+        }
+        if (!retried) { retried = true; logFile(L"읽기 끝: " + std::to_wstring(took) + L"ms"); }
+        return true;
+    }
 };
 static const wchar_t *spokenError(const wstring &err) {
     if (err.find(L"알아듣지") != wstring::npos) return L"알아듣지 못했습니다. 다시 말해 주세요.";
@@ -747,6 +768,47 @@ static bool readWav(const wstring &path, vector<float> &out) {   // 16kHz 16비�
     for (i += 8; i + 1 < d.size(); i += 2) out.push_back((int16_t)((uint8_t)d[i] | (uint8_t)d[i + 1] << 8) / 32768.f);
     return true;
 }
+// 마이크를 계속 열어 두는 방식. 말할 때마다 마이크를 여닫으면 여는 동안 첫마디가 잘리고,
+// 헤드셋에 따라서는 여닫을 때마다 출력이 잠깐 끊겨 안내 음성이 안 들린다.
+// 말하기 버튼을 누르지 않은 동안 들어온 소리는 바로 버린다.
+static std::mutex micMutex; static vector<float> micBuf; static std::atomic<bool> micCapturing{false}, micOk{false};
+static void micKeeper() {
+    WAVEFORMATEX f{}; f.wFormatTag = WAVE_FORMAT_PCM; f.nChannels = 1; f.nSamplesPerSec = RATE; f.wBitsPerSample = 16; f.nBlockAlign = 2; f.nAvgBytesPerSec = RATE * 2;
+    const int N = 8, LEN = RATE / 20;
+    vector<vector<int16_t>> buf(N, vector<int16_t>(LEN)); vector<WAVEHDR> h(N);
+    HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HWAVEIN w = nullptr; UINT cur = 0; int next = 0; ULONGLONG retryAt = 0;
+    while (!quitting) {
+        UINT id = micId();
+        if (w && (!cfg.keepMic || id != cur)) {
+            micOk = false; waveInReset(w);
+            for (auto &x : h) waveInUnprepareHeader(w, &x, sizeof(WAVEHDR));
+            waveInClose(w); w = nullptr; logFile(L"마이크 닫음");
+        }
+        if (!w && cfg.keepMic && cfg.fakeWav.empty() && GetTickCount64() >= retryAt) {
+            cur = id;
+            if (!waveInOpen(&w, id, &f, (DWORD_PTR)ready, 0, CALLBACK_EVENT)) {
+                for (int i = 0; i < N; i++) { h[i] = {}; h[i].lpData = (LPSTR)buf[i].data(); h[i].dwBufferLength = LEN * 2; waveInPrepareHeader(w, &h[i], sizeof(WAVEHDR)); waveInAddBuffer(w, &h[i], sizeof(WAVEHDR)); }
+                next = 0; waveInStart(w); micOk = true; logFile(L"마이크를 열어 둡니다.");
+            } else { w = nullptr; retryAt = GetTickCount64() + 3000; }
+        }
+        if (!w) { Sleep(200); continue; }
+        WaitForSingleObject(ready, 100);
+        while (h[next].dwFlags & WHDR_DONE) {
+            if (micCapturing) {
+                std::lock_guard<std::mutex> l(micMutex);
+                if (micBuf.size() < (size_t)RATE * MAX_SECONDS) for (DWORD i = 0; i < h[next].dwBytesRecorded / 2; i++) micBuf.push_back(buf[next][i] / 32768.f);
+            }
+            h[next].dwFlags &= ~WHDR_DONE; h[next].dwBytesRecorded = 0;
+            waveInAddBuffer(w, &h[next], sizeof(WAVEHDR)); next = (next + 1) % N;
+        }
+    }
+}
+static void waitForStop(const Ev &start) {
+    bool toggled = false, stop = false; Ev e;
+    while (!stop && !quitting && GetTickCount64() - start.t < MAX_SECONDS * 1000ull)
+        if (popButton(e, 50)) { if (!e.down) { if (!toggled && e.t - start.t >= (ULONGLONG)HOLD_MS) stop = true; else toggled = true; } else if (toggled) stop = true; }
+}
 // 길게 누르면 뗄 때, 짧게 누르면 다시 누를 때 녹음을 마친다.
 static bool record(vector<float> &out, const Ev &start) {
     WAVEFORMATEX f{}; f.wFormatTag = WAVE_FORMAT_PCM; f.nChannels = 1; f.nSamplesPerSec = RATE; f.wBitsPerSample = 16; f.nBlockAlign = 2; f.nAvgBytesPerSec = RATE * 2;
@@ -755,6 +817,15 @@ static bool record(vector<float> &out, const Ev &start) {
         while (!stop && !quitting && GetTickCount64() - start.t < MAX_SECONDS * 1000ull)
             if (popButton(e, 100)) { if (!e.down) { if (!toggled && e.t - start.t >= (ULONGLONG)HOLD_MS) stop = true; else toggled = true; } else if (toggled) stop = true; }
         beep({392}); return readWav(cfg.fakeWav, out);
+    }
+    if (micOk) {   // 이미 열려 있는 마이크에서 받는다
+        { std::lock_guard<std::mutex> l(micMutex); micBuf.clear(); }
+        micCapturing = true; beep({523, 659});
+        waitForStop(start);
+        Sleep(70);   // 마지막 조각까지 받는다
+        micCapturing = false;
+        { std::lock_guard<std::mutex> l(micMutex); out.swap(micBuf); micBuf.clear(); }
+        beep({392}); return true;
     }
     HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HWAVEIN w; MMRESULT r = waveInOpen(&w, micId(), &f, (DWORD_PTR)ready, 0, CALLBACK_EVENT);
@@ -830,7 +901,7 @@ static void oneMessage(Speaker &sp, const Ev &start) {
     overlay(L_ASK, L"이렇게 보낼까요?", W(msg), L"짧게 누르면 전송, 길게 누르거나 기다리면 취소" + wstring(msg != h.text ? L"\n" + W(h.text) : L""));
     uiStatus(L"전송 확인을 기다리는 중");
     beep({784, 988});   // 인식 성공: 높은 두 음. 이어서 보낼 문장을 읽어 준다
-    if (cfg.speak) { Sleep(230); sp.say(L"보낼 문장.", W(msg)); }
+    if (cfg.speak) { Sleep(240); sp.say(L"", W(msg)); }
     bool yes = confirmSend(sp);
     sp.stop();
     if (!yes) { overlay(L_BAD, L"보내지 않았습니다", L"", L"", 1500); uiLog(L"취소: " + W(msg)); beep({392, 330}); if (cfg.speak) sp.say(L"취소했습니다."); return; }
@@ -877,7 +948,7 @@ static void worker() {
     clearButtons();
     while (!quitting) {
         if (WaitForSingleObject(evReload, 0) == WAIT_OBJECT_0) { prepareModel(); clearButtons(); }
-        if (wantSoundTest.exchange(false)) { beep({784, 988}); Sleep(260); sp.say(L"소리 시험입니다. 보낼 문장은 이렇게 읽어 드립니다.", L"Sorry for the contact."); }
+        if (wantSoundTest.exchange(false)) { beep({784, 988}); Sleep(260); sp.say(L"소리 시험입니다.", L"Sorry for the contact."); }
         Ev e;
         if (!popButton(e, 200) || !e.down) continue;
         if (!ready()) { beep({262, 220}); overlay(L_BAD, L"아직 쓸 수 없습니다", L"앱 창의 안내를 확인해 주세요", L"", 2500); continue; }
@@ -1082,7 +1153,8 @@ static void buildUi() {
     hVol = ctl(TRACKBAR_CLASSW, L"", TBS_NOTICKS | TBS_FIXEDLENGTH | WS_TABSTOP, 304, 306, 240, 28, ID_VOLUME);
     hSpeak = ctl(L"BUTTON", L"보낼 문장과 결과를 소리로 읽어 주기", BS_OWNERDRAW | WS_TABSTOP, 24, 350, 256, 24, ID_SPEAK);
     hOv = ctl(L"BUTTON", L"게임 화면 위에 안내 표시", BS_OWNERDRAW | WS_TABSTOP, 290, 350, 250, 24, ID_OVERLAY);
-    hTest = ctl(L"BUTTON", L"시험 모드 (채팅을 실제로 보내지 않음)", BS_OWNERDRAW | WS_TABSTOP, 24, 380, 320, 24, ID_TEST);
+    hTest = ctl(L"BUTTON", L"시험 모드 (채팅을 보내지 않음)", BS_OWNERDRAW | WS_TABSTOP, 24, 380, 256, 24, ID_TEST);
+    ctl(L"BUTTON", L"마이크 계속 열어 두기", BS_OWNERDRAW | WS_TABSTOP, 290, 380, 250, 24, ID_KEEPMIC);
     hLog = ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 32, 426, 504, 148);
     SendMessageW(hLog, EM_SETLIMITTEXT, 0, 0);
     for (HWND c : {hMic, hOut, hModel, hWait}) darkControl(c, L"DarkMode_CFD");
@@ -1160,7 +1232,7 @@ static void paintMain(HWND h) {
     frameAround(dc, hKey, 8); frameAround(dc, hLog, 10);
     EndPaint(h, &ps);
 }
-static bool *toggleState(int id) { return id == ID_SPEAK ? &cfg.speak : id == ID_OVERLAY ? &cfg.overlay : id == ID_TEST ? &cfg.test : nullptr; }
+static bool *toggleState(int id) { return id == ID_SPEAK ? &cfg.speak : id == ID_OVERLAY ? &cfg.overlay : id == ID_TEST ? &cfg.test : id == ID_KEEPMIC ? &cfg.keepMic : nullptr; }
 static void drawItem(DRAWITEMSTRUCT *d) {
     HDC dc = d->hDC; RECT r = d->rcItem; FillRect(dc, &r, brBg); SetBkMode(dc, TRANSPARENT);
     wchar_t text[128]; GetWindowTextW(d->hwndItem, text, 128);
@@ -1231,21 +1303,26 @@ static LRESULT CALLBACK overlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     EndPaint(h, &ps); return 0;
 }
 static wstring comboText(HWND c) { int i = (int)SendMessageW(c, CB_GETCURSEL, 0, 0); wchar_t b[256] = L""; if (i >= 0) SendMessageW(c, CB_GETLBTEXT, i, (LPARAM)b); return b; }
-static void savePlace(HWND h) {   // 최소화되어 있어도 원래 자리를 저장한다
-    WINDOWPLACEMENT p{}; p.length = sizeof p;
-    if (!GetWindowPlacement(h, &p)) return;
+static void savePlace(HWND h) {   // 화면 좌표로 저장한다. 최소화되어 있으면 원래 자리를 쓴다
+    RECT r;
+    if (IsIconic(h)) { WINDOWPLACEMENT p{}; p.length = sizeof p; if (!GetWindowPlacement(h, &p)) return; r = p.rcNormalPosition; }
+    else if (!GetWindowRect(h, &r)) return;
     static LONG lx = LONG_MIN, ly = LONG_MIN;
-    if (p.rcNormalPosition.left == lx && p.rcNormalPosition.top == ly) return;
-    lx = p.rcNormalPosition.left; ly = p.rcNormalPosition.top;
+    if (r.left == lx && r.top == ly) return;
+    lx = r.left; ly = r.top;
     iniSet(L"win_x", std::to_wstring(lx)); iniSet(L"win_y", std::to_wstring(ly));
+    logFile(L"창 위치 저장: " + std::to_wstring(lx) + L", " + std::to_wstring(ly));
 }
 static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_EXITSIZEMOVE: savePlace(h); return 0;
+    case WM_MOVE: if (IsWindowVisible(h)) SetTimer(h, TIMER_PLACE, 1000, nullptr); break;   // 끌지 않고 옮긴 경우에도 저장한다
+    case WM_ENDSESSION: if (w) savePlace(h); break;
     case WM_INPUT: onRawInput((HRAWINPUT)l); break;   // DefWindowProc이 정리한다
     case WM_INPUT_DEVICE_CHANGE: devices.clear(); pressed.clear(); baseline.clear(); usesExact = exactPresent(cfg.button.path); setDown(false); return 0;
     case WM_TIMER:
         if (w == TIMER_KEYS) pollKeys();
+        else if (w == TIMER_PLACE) { KillTimer(h, TIMER_PLACE); savePlace(h); }
         else if (w == TIMER_HIDE) { KillTimer(h, TIMER_HIDE); ShowWindow(hOverlay, SW_HIDE); }
         return 0;
     case WM_ERASEBKGND: return 1;
@@ -1256,7 +1333,7 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int id = LOWORD(w), ev = HIWORD(w);
         if (bool *on = toggleState(id)) {
             if (ev != BN_CLICKED) return 0;
-            *on = !*on; iniSet(id == ID_SPEAK ? L"speak" : id == ID_OVERLAY ? L"overlay" : L"test", *on ? L"1" : L"0");
+            *on = !*on; iniSet(id == ID_SPEAK ? L"speak" : id == ID_OVERLAY ? L"overlay" : id == ID_KEEPMIC ? L"keep_mic" : L"test", *on ? L"1" : L"0");
             InvalidateRect((HWND)l, nullptr, FALSE);
         } else if (id == ID_CAPTURE && ev == BN_CLICKED) {
             if (capturing) finishCapture(nullptr);
@@ -1388,6 +1465,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     if (!sx.empty() && !sy.empty()) {
         RECT want{_wtoi(sx.c_str()), _wtoi(sy.c_str()), 0, 0}; want.right = want.left + (r.right - r.left); want.bottom = want.top + S(40);
         if (MonitorFromRect(&want, MONITOR_DEFAULTTONULL)) { wx = want.left; wy = want.top; }
+        logFile(L"창 위치 불러오기: " + sx + L", " + sy + (wx == CW_USEDEFAULT ? L" (그 자리에 모니터가 없어 기본 자리에 띄움)" : L""));
     }
     hMain = CreateWindowExW(0, L"LMUVoiceChat", APP_NAME, st, wx, wy, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     hOverlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT, L"LMUVoiceChatOverlay", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
@@ -1398,7 +1476,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     applyButton();
     SetTimer(hMain, TIMER_KEYS, 15, nullptr);
     ShowWindow(hMain, SW_SHOWNOACTIVATE);
-    std::thread tw(worker), tg(gameWatcher), tu(updater), tk(keepOutputAwake);
+    std::thread tw(worker), tg(gameWatcher), tu(updater), tk(keepOutputAwake), tm(micKeeper);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (!capturing && IsDialogMessageW(hMain, &m)) continue;
@@ -1406,5 +1484,5 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     }
     quitting = true; SetEvent(evSignal); setPads(false);
     logFile(L"앱 종료");
-    tg.detach(); tw.detach(); tu.detach(); tk.detach(); ExitProcess(0);   // 인식 중이어도 바로 끝낸다
+    tg.detach(); tw.detach(); tu.detach(); tk.detach(); tm.detach(); ExitProcess(0);   // 인식 중이어도 바로 끝낸다
 }
