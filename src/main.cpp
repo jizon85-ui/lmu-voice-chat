@@ -44,7 +44,7 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.2.3"
+#define APP_VERSION L"1.2.4"
 #define IDR_VAD 101
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED };
 enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE };
@@ -618,6 +618,7 @@ static UINT outId() {
 static void beep(std::initializer_list<int> tones) {
     auto pcm = std::make_shared<vector<int16_t>>();
     double vol = cfg.volume / 100.0 * 0.6;
+    pcm->assign(22050 * 15 / 1000, 0);
     for (int hz : tones) {
         int n = 22050 * 95 / 1000;
         for (int i = 0; i < n; i++) {
@@ -634,6 +635,26 @@ static void beep(std::initializer_list<int> tones) {
         for (int i = 0; i < 300 && !(h.dwFlags & WHDR_DONE); i++) Sleep(10);
         waveOutReset(w); waveOutUnprepareHeader(w, &h, sizeof h); waveOutClose(w);
     }).detach();
+}
+// 출력 장치를 깨워 둔다. 쉬고 있던 장치는 소리가 나오기까지 시간이 걸려서 안내의 앞부분이 잘린다.
+// 들리지 않는 아주 작은 신호를 계속 흘려 두면 장치가 잠들지 않는다.
+static void keepOutputAwake() {
+    WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0};
+    vector<int16_t> buf(22050); for (size_t i = 0; i < buf.size(); i++) buf[i] = (int16_t)((i & 1) ? 1 : -1);
+    HWAVEOUT w = nullptr; WAVEHDR h{}; UINT cur = (UINT)-2; ULONGLONG retryAt = 0;
+    while (!quitting) {
+        UINT want = outId();
+        if (w && want != cur) { waveOutReset(w); waveOutUnprepareHeader(w, &h, sizeof h); waveOutClose(w); w = nullptr; }
+        if (!w && GetTickCount64() >= retryAt) {
+            cur = want;
+            if (!waveOutOpen(&w, want, &f, 0, 0, CALLBACK_NULL)) {
+                h = {}; h.lpData = (LPSTR)buf.data(); h.dwBufferLength = (DWORD)buf.size() * 2; h.dwFlags = WHDR_BEGINLOOP | WHDR_ENDLOOP; h.dwLoops = 0xFFFFFFFF;
+                waveOutPrepareHeader(w, &h, sizeof h); h.dwFlags |= WHDR_BEGINLOOP | WHDR_ENDLOOP; waveOutWrite(w, &h, sizeof h);
+                logFile(L"출력 장치를 깨워 둡니다.");
+            } else { w = nullptr; retryAt = GetTickCount64() + 5000; }
+        }
+        Sleep(500);
+    }
 }
 static wstring xmlText(const wstring &t) {
     wstring o;
@@ -667,7 +688,7 @@ struct Speaker {   // Windows 음성. 작업 스레드에서만 쓴다. 안내�
     void say(const wstring &ko, const wstring &en = L"") {
         if (!v) return;
         route(); v->SetVolume((USHORT)cfg.volume);
-        wstring x;
+        wstring x;   // 출력 장치를 깨워 두므로 앞에 무음을 넣지 않고 바로 읽는다
         if (!ko.empty()) x += L"<voice required=\"Language=412\">" + xmlText(ko) + L"</voice>";
         if (!en.empty()) x += L"<voice required=\"Language=409\">" + xmlText(en) + L"</voice>";
         HRESULT hr = v->Speak(x.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_XML, nullptr);
@@ -1377,7 +1398,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     applyButton();
     SetTimer(hMain, TIMER_KEYS, 15, nullptr);
     ShowWindow(hMain, SW_SHOWNOACTIVATE);
-    std::thread tw(worker), tg(gameWatcher), tu(updater);
+    std::thread tw(worker), tg(gameWatcher), tu(updater), tk(keepOutputAwake);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (!capturing && IsDialogMessageW(hMain, &m)) continue;
@@ -1385,5 +1406,5 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     }
     quitting = true; SetEvent(evSignal); setPads(false);
     logFile(L"앱 종료");
-    tg.detach(); tw.detach(); tu.detach(); ExitProcess(0);   // 인식 중이어도 바로 끝낸다
+    tg.detach(); tw.detach(); tu.detach(); tk.detach(); ExitProcess(0);   // 인식 중이어도 바로 끝낸다
 }
