@@ -26,6 +26,7 @@ extern "C" {
 #include <hidpi.h>
 }
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -42,7 +43,7 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.2.1"
+#define APP_VERSION L"1.2.2"
 #define IDR_VAD 101
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED };
 enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE };
@@ -316,9 +317,18 @@ static bool newer(const wstring &a, const wstring &b) {   // a가 b보다 새 �
     return false;
 }
 static std::mutex updMutex; static string updVer, updSum;   // 찾아 둔 새 버전
-static wstring updBase() { return iniGet(L"update_url", L"https://raw.githubusercontent.com/jizon85-ui/lmu-voice-chat/main/release"); }
+// 먼저 GitHub API로 받는다(올린 즉시 반영됨). 안 되면 raw 주소로 받는다(최대 5분 늦게 반영됨)
+static Http updFetch(const wchar_t *name, int timeout, Sink sink = nullptr) {
+    wstring custom = iniGet(L"update_url", L"");
+    if (!custom.empty()) return http(L"GET", custom + L"/" + name, "", nullptr, timeout, sink);
+    Http r = http(L"GET", wstring(L"https://api.github.com/repos/jizon85-ui/lmu-voice-chat/contents/release/") + name + L"?ref=main", "",
+                  L"Accept: application/vnd.github.raw+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n", timeout, sink);
+    if (r.status == 200) return r;
+    logFile(L"업데이트: API 응답 " + std::to_wstring(r.status) + L", raw 주소로 다시 받습니다.");
+    return http(L"GET", wstring(L"https://raw.githubusercontent.com/jizon85-ui/lmu-voice-chat/main/release/") + name, "", nullptr, timeout, sink);
+}
 static bool checkUpdate(string &ver, string &sum) {
-    Http r = http(L"GET", updBase() + L"/version.txt", "", nullptr, 6000);
+    Http r = updFetch(L"version.txt", 6000);
     if (r.status != 200) { logFile(L"업데이트 확인 실패: HTTP " + std::to_wstring(r.status) + L", 오류 " + std::to_wstring(r.error)); return false; }
     char v[32] = "", h[80] = "";
     if (sscanf(r.body.c_str(), "%31s %79s", v, h) != 2 || strlen(h) != 64) { logFile(L"업데이트 정보를 읽을 수 없습니다."); return false; }
@@ -331,13 +341,23 @@ static bool installUpdate(const string &ver, const string &sum) {
     uiLog(L"새 버전(" + W(ver) + L")을 내려받습니다.");
     FILE *f = _wfopen(fresh.c_str(), L"wb");
     if (!f) { uiLog(L"업데이트 파일을 저장할 수 없습니다. 앱 폴더에 쓸 수 있는지 확인해 주세요."); return false; }
-    Hash h(true); uint64_t got = 0; bool ok = true, mz = false;
-    Http r = http(L"GET", updBase() + L"/LMUVoiceChat.exe", "", nullptr, 20000, [&](const char *p, size_t n, uint64_t) {
-        if (!got) mz = n > 2 && p[0] == 'M' && p[1] == 'Z';
-        ok = ok && fwrite(p, 1, n, f) == n; h.add(p, n); got += n; return ok && got < (64u << 20);
-    });
+    uint64_t got = 0; bool ok = true, mz = false; string sumGot;
+    Http r;
+    for (int attempt = 0; attempt < 2; attempt++) {   // API로 받다가 끊기면 처음부터 raw 주소로 다시 받는다
+        Hash h2(true); got = 0; ok = true; mz = false; rewind(f);
+        r = (attempt == 0 ? updFetch(L"LMUVoiceChat.exe", 20000, [&](const char *p, size_t n, uint64_t) {
+                 if (!got) mz = n > 2 && p[0] == 'M' && p[1] == 'Z';
+                 ok = ok && fwrite(p, 1, n, f) == n; h2.add(p, n); got += n; return ok && got < (64u << 20); })
+             : http(L"GET", L"https://raw.githubusercontent.com/jizon85-ui/lmu-voice-chat/main/release/LMUVoiceChat.exe", "", nullptr, 20000, [&](const char *p, size_t n, uint64_t) {
+                 if (!got) mz = n > 2 && p[0] == 'M' && p[1] == 'Z';
+                 ok = ok && fwrite(p, 1, n, f) == n; h2.add(p, n); got += n; return ok && got < (64u << 20); }));
+        sumGot = h2.hex();
+        if (r.status == 200 && ok && mz && sumGot == sum) break;
+        if (!iniGet(L"update_url", L"").empty()) break;
+    }
+    fflush(f); _chsize(_fileno(f), (long)got);
     fclose(f);
-    if (r.status != 200 || !ok || !mz || h.hex() != sum) {
+    if (r.status != 200 || !ok || !mz || sumGot != sum) {
         DeleteFileW(fresh.c_str()); uiLog(L"새 버전을 받지 못해 지금 버전을 계속 씁니다."); logFile(L"업데이트 검증 실패: HTTP " + std::to_wstring(r.status) + L", 크기 " + std::to_wstring(got)); return false;
     }
     DeleteFileW(old.c_str());
@@ -1189,8 +1209,17 @@ static LRESULT CALLBACK overlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     EndPaint(h, &ps); return 0;
 }
 static wstring comboText(HWND c) { int i = (int)SendMessageW(c, CB_GETCURSEL, 0, 0); wchar_t b[256] = L""; if (i >= 0) SendMessageW(c, CB_GETLBTEXT, i, (LPARAM)b); return b; }
+static void savePlace(HWND h) {   // 최소화되어 있어도 원래 자리를 저장한다
+    WINDOWPLACEMENT p{}; p.length = sizeof p;
+    if (!GetWindowPlacement(h, &p)) return;
+    static LONG lx = LONG_MIN, ly = LONG_MIN;
+    if (p.rcNormalPosition.left == lx && p.rcNormalPosition.top == ly) return;
+    lx = p.rcNormalPosition.left; ly = p.rcNormalPosition.top;
+    iniSet(L"win_x", std::to_wstring(lx)); iniSet(L"win_y", std::to_wstring(ly));
+}
 static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
+    case WM_EXITSIZEMOVE: savePlace(h); return 0;
     case WM_INPUT: onRawInput((HRAWINPUT)l); break;   // DefWindowProc이 정리한다
     case WM_INPUT_DEVICE_CHANGE: devices.clear(); pressed.clear(); baseline.clear(); usesExact = exactPresent(cfg.button.path); setDown(false); return 0;
     case WM_TIMER:
@@ -1263,7 +1292,7 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         wstring cmd = L"\"" + wstring(self) + L"\" --updated"; STARTUPINFOW si{}; si.cb = sizeof si; PROCESS_INFORMATION pi{};
         if (CreateProcessW(self, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, DIR.c_str(), &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); DestroyWindow(h); }
         return 0; }
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY: savePlace(h); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -1332,7 +1361,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT r{0, 0, S(560), S(596)}; AdjustWindowRect(&r, st, FALSE);
     evSignal = CreateEventW(nullptr, FALSE, FALSE, nullptr); evReload = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    hMain = CreateWindowExW(0, L"LMUVoiceChat", APP_NAME, st, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
+    int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT;   // 마지막으로 둔 자리. 그 모니터가 없어졌으면 기본 자리에 띄운다
+    wstring sx = iniGet(L"win_x", L""), sy = iniGet(L"win_y", L"");
+    if (!sx.empty() && !sy.empty()) {
+        RECT want{_wtoi(sx.c_str()), _wtoi(sy.c_str()), 0, 0}; want.right = want.left + (r.right - r.left); want.bottom = want.top + S(40);
+        if (MonitorFromRect(&want, MONITOR_DEFAULTTONULL)) { wx = want.left; wy = want.top; }
+    }
+    hMain = CreateWindowExW(0, L"LMUVoiceChat", APP_NAME, st, wx, wy, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     hOverlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT, L"LMUVoiceChatOverlay", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
     SetLayeredWindowAttributes(hOverlay, 0, 225, LWA_ALPHA);
     darkApp(hMain);
