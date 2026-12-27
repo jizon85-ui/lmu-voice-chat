@@ -1,0 +1,5 @@
+settings.ini
+log.txt
+models/
+*.old
+*.new

@@ -1,0 +1,61 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index a76af84..3839381 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -2585,7 +2585,7 @@ static bool ggml_thread_apply_priority(int32_t prio) {
+         // Newer Windows 11 versions aggressively park (offline) CPU cores and often place
+         // all our threads onto the first 4 cores which results in terrible performance with
+         // n_threads > 4
+-        #if _WIN32_WINNT >= 0x0602
++        #if _WIN32_WINNT >= 0x0602 && defined(THREAD_POWER_THROTTLING_CURRENT_VERSION)
+         THREAD_POWER_THROTTLING_STATE t;
+         ZeroMemory(&t, sizeof(t));
+         t.Version     = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+diff --git a/include/whisper.h b/include/whisper.h
+index 545084e..5419704 100644
+--- a/include/whisper.h
++++ b/include/whisper.h
+@@ -375,6 +375,10 @@ extern "C" {
+     // If not null, fills the lang_probs array with the probabilities of all languages
+     // The array must be whisper_lang_max_id() + 1 in size
+     // ref: https://github.com/openai/whisper/blob/main/whisper/decoding.py#L18-L69
++    // LMUVoiceChat additions
++    WHISPER_API void whisper_lmu_set_audio_ctx(struct whisper_context * ctx, int n);
++    WHISPER_API void whisper_lmu_reuse_encoder(struct whisper_context * ctx, bool on);
++
+     WHISPER_API int whisper_lang_auto_detect(
+             struct whisper_context * ctx,
+                                int   offset_ms,
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 0336bf7..2901a75 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -907,6 +907,7 @@ struct whisper_state {
+ 
+     // [EXPERIMENTAL] speed-up techniques
+     int32_t exp_n_audio_ctx = 0; // 0 - use default
++    bool    lmu_reuse_encoder = false; // LMUVoiceChat: reuse the encoder output of the language detection
+ 
+     whisper_vad_context * vad_context = nullptr;
+ 
+@@ -4240,6 +4241,9 @@ static int whisper_lang_auto_detect_internal(
+     return logits_id[0].second;
+ }
+ 
++void whisper_lmu_set_audio_ctx(struct whisper_context * ctx, int n) { ctx->state->exp_n_audio_ctx = n; }
++void whisper_lmu_reuse_encoder(struct whisper_context * ctx, bool on) { ctx->state->lmu_reuse_encoder = on; }
++
+ int whisper_lang_auto_detect_with_state(
+         struct whisper_context * ctx,
+           struct whisper_state * state,
+@@ -7225,7 +7229,9 @@ int whisper_full_with_state(
+         }
+ 
+         // encode audio features starting at offset seek
+-        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
++        const bool lmu_reuse = state->lmu_reuse_encoder && seek == 0;
++        state->lmu_reuse_encoder = false;
++        if (!lmu_reuse && !whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
+             WHISPER_LOG_ERROR("%s: failed to encode\n", __func__);
+             return -6;
+         }
