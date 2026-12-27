@@ -44,7 +44,7 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.2.5"
+#define APP_VERSION L"1.2.6"
 #define IDR_VAD 101
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED };
 enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE, ID_KEEPMIC };
@@ -141,7 +141,7 @@ static void loadConfig() {
     cfg.geminiModel = iniGet(L"gemini_model", L"gemini-flash-lite-latest");
     cfg.key = loadKey();
     cfg.wait = std::max(3, std::min(30, _wtoi(iniGet(L"wait", L"8").c_str())));
-    cfg.volume = std::max(0, std::min(100, _wtoi(iniGet(L"volume", L"70").c_str())));
+    cfg.volume = std::max(0, std::min(200, _wtoi(iniGet(L"volume", L"70").c_str())));
     cfg.port = _wtoi(iniGet(L"port", L"6397").c_str());
     cfg.speak = iniGet(L"speak", L"1") == L"1";
     cfg.overlay = iniGet(L"overlay", L"1") == L"1";
@@ -616,31 +616,46 @@ static UINT outId() {
         for (UINT i = 0; i < waveOutGetNumDevs(); i++) { WAVEOUTCAPSW c; if (!waveOutGetDevCapsW(i, &c, sizeof c) && cfg.out == c.szPname) return i; }
     return WAVE_MAPPER;
 }
-// 신호음은 한 번 연 출력을 계속 쓴다. 소리마다 장치를 여닫으면 바로 뒤에 나오는 안내 음성과 겹쳐 끊길 수 있다.
-static void beep(std::initializer_list<int> tones) {
+// 신호음과 읽는 음성은 한 번 연 출력 하나로 내보낸다. 음성도 앱이 직접 내보내므로 크기를 마음대로 키울 수 있다.
+struct Player {
     struct Clip { WAVEHDR h; vector<int16_t> pcm; };
-    static std::mutex m; static HWAVEOUT w; static UINT cur = (UINT)-2; static std::deque<Clip *> clips;
-    std::lock_guard<std::mutex> l(m);
-    UINT dev = outId();
-    if (w && dev != cur) { waveOutReset(w); for (Clip *c : clips) { waveOutUnprepareHeader(w, &c->h, sizeof(WAVEHDR)); delete c; } clips.clear(); waveOutClose(w); w = nullptr; }
-    if (!w) {
-        WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0}; cur = dev;
-        if (waveOutOpen(&w, dev, &f, 0, 0, CALLBACK_NULL) && waveOutOpen(&w, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL)) { w = nullptr; cur = (UINT)-2; return; }
+    std::mutex m; HWAVEOUT w = nullptr; UINT cur = (UINT)-2; std::deque<Clip *> clips; Clip *speech = nullptr;
+    void reap(bool all) {
+        while (!clips.empty() && (all || (clips.front()->h.dwFlags & WHDR_DONE))) {
+            waveOutUnprepareHeader(w, &clips.front()->h, sizeof(WAVEHDR));
+            if (clips.front() == speech) speech = nullptr;
+            delete clips.front(); clips.pop_front();
+        }
     }
-    while (!clips.empty() && (clips.front()->h.dwFlags & WHDR_DONE)) { waveOutUnprepareHeader(w, &clips.front()->h, sizeof(WAVEHDR)); delete clips.front(); clips.pop_front(); }
-    Clip *c = new Clip{}; double vol = cfg.volume / 100.0 * 0.6;
-    c->pcm.assign(22050 * 15 / 1000, 0);
+    bool play(vector<int16_t> &&pcm, bool isSpeech) {
+        std::lock_guard<std::mutex> l(m);
+        UINT dev = outId();
+        if (w && dev != cur) { waveOutReset(w); reap(true); waveOutClose(w); w = nullptr; }
+        if (!w) {
+            WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0}; cur = dev;
+            if (waveOutOpen(&w, dev, &f, 0, 0, CALLBACK_NULL) && waveOutOpen(&w, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL)) { w = nullptr; cur = (UINT)-2; return false; }
+        }
+        reap(false);
+        Clip *c = new Clip{}; c->pcm = std::move(pcm);
+        c->h.lpData = (LPSTR)c->pcm.data(); c->h.dwBufferLength = (DWORD)c->pcm.size() * 2;
+        waveOutPrepareHeader(w, &c->h, sizeof(WAVEHDR));
+        if (waveOutWrite(w, &c->h, sizeof(WAVEHDR))) { waveOutUnprepareHeader(w, &c->h, sizeof(WAVEHDR)); delete c; waveOutReset(w); reap(true); waveOutClose(w); w = nullptr; return false; }
+        clips.push_back(c); if (isSpeech) speech = c;
+        return true;
+    }
+    bool speechDone() { std::lock_guard<std::mutex> l(m); return !speech || (speech->h.dwFlags & WHDR_DONE); }
+    void stop() { std::lock_guard<std::mutex> l(m); if (w) { waveOutReset(w); reap(true); } }
+} player;
+static void beep(std::initializer_list<int> tones) {
+    vector<int16_t> pcm(22050 * 15 / 1000, 0); double vol = std::min(1.0, cfg.volume / 100.0 * 0.6);
     for (int hz : tones) {
         int n = 22050 * 95 / 1000;
         for (int i = 0; i < n; i++) {
             double edge = std::min(1.0, std::min(i, n - 1 - i) / 110.0);
-            c->pcm.push_back((int16_t)(sin(2 * 3.14159265358979 * hz * i / 22050) * edge * vol * 32767));
+            pcm.push_back((int16_t)(sin(2 * 3.14159265358979 * hz * i / 22050) * edge * vol * 32767));
         }
     }
-    c->h.lpData = (LPSTR)c->pcm.data(); c->h.dwBufferLength = (DWORD)c->pcm.size() * 2;
-    waveOutPrepareHeader(w, &c->h, sizeof(WAVEHDR));
-    if (waveOutWrite(w, &c->h, sizeof(WAVEHDR))) { waveOutUnprepareHeader(w, &c->h, sizeof(WAVEHDR)); delete c; waveOutClose(w); w = nullptr; return; }
-    clips.push_back(c);
+    player.play(std::move(pcm), false);
 }
 // 출력 장치를 깨워 둔다. 쉬고 있던 장치는 소리가 나오기까지 시간이 걸려서 안내의 앞부분이 잘린다.
 // 들리지 않는 아주 작은 신호를 계속 흘려 두면 장치가 잠들지 않는다.
@@ -668,7 +683,7 @@ static wstring xmlText(const wstring &t) {
     return o;
 }
 struct Speaker {   // Windows 음성. 작업 스레드에서만 쓴다. 안내는 한국어 음성, 보낼 문장은 영어 음성으로 읽는다
-    ISpVoice *v = nullptr; UINT dev = (UINT)-2;
+    ISpVoice *v = nullptr;
     bool init() {
         if (FAILED(CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_ALL, IID_ISpVoice, (void **)&v))) { v = nullptr; return false; }
         v->SetRate(1);
@@ -684,40 +699,60 @@ struct Speaker {   // Windows 음성. 작업 스레드에서만 쓴다. 안내�
         if (c) c->Release();
         return ok;
     }
-    void route() {   // 고른 출력 장치로 보낸다
-        UINT want = outId(); if (want == dev) return;
-        dev = want; ISpMMSysAudio *a = nullptr;
-        if (want != WAVE_MAPPER && SUCCEEDED(CoCreateInstance(CLSID_SpMMAudioOut, nullptr, CLSCTX_ALL, IID_ISpMMSysAudio, (void **)&a)) && SUCCEEDED(a->SetDeviceId(want))) v->SetOutput(a, TRUE);
-        else v->SetOutput(nullptr, TRUE);
-        if (a) a->Release();
+    bool direct = false;   // 직접 내보내기에 실패해서 Windows 음성 출력을 그대로 쓴 경우
+    // 음성을 메모리에 만든 다음, 크기를 키워서 앱의 출력으로 내보낸다
+    bool synth(const wstring &xml, vector<int16_t> &pcm) {
+        static const GUID wavefmt = {0xC31ADBAE, 0x527F, 0x4ff5, {0xA2, 0x30, 0xF6, 0x2B, 0xB6, 0x1F, 0xF7, 0x0C}};
+        IStream *base = nullptr; ISpStream *st = nullptr; bool ok = false;
+        WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0};
+        if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &base)) && SUCCEEDED(CoCreateInstance(CLSID_SpStream, nullptr, CLSCTX_ALL, IID_ISpStream, (void **)&st)) &&
+            SUCCEEDED(st->SetBaseStream(base, wavefmt, &f)) && SUCCEEDED(v->SetOutput(st, FALSE))) {
+            v->SetVolume(100);
+            if (SUCCEEDED(v->Speak(xml.c_str(), SPF_IS_XML | SPF_PURGEBEFORESPEAK, nullptr))) {
+                LARGE_INTEGER z{}; ULARGE_INTEGER end{}; HGLOBAL hg = nullptr;
+                if (SUCCEEDED(base->Seek(z, STREAM_SEEK_END, &end)) && SUCCEEDED(GetHGlobalFromStream(base, &hg)) && end.QuadPart >= 2000 && end.QuadPart < (64u << 20)) {
+                    if (void *p = GlobalLock(hg)) { pcm.resize((size_t)end.QuadPart / 2); memcpy(pcm.data(), p, pcm.size() * 2); GlobalUnlock(hg); ok = true; }
+                }
+            }
+        }
+        if (st) st->Release();
+        if (base) base->Release();
+        return ok;
     }
-    wstring last; ULONGLONG saidAt = 0; bool retried = true;
     void say(const wstring &ko, const wstring &en = L"") {
         if (!v) return;
-        route(); v->SetVolume((USHORT)cfg.volume);
         wstring x;
         if (!ko.empty()) x += L"<voice required=\"Language=412\">" + xmlText(ko) + L"</voice>";
         if (!en.empty()) x += L"<voice required=\"Language=409\">" + xmlText(en) + L"</voice>";
-        last = ko + (ko.empty() || en.empty() ? L"" : L" ") + en; saidAt = GetTickCount64(); retried = false;
-        HRESULT hr = v->Speak(x.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_XML, nullptr);
-        if (FAILED(hr)) { retried = true; hr = v->Speak(last.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML, nullptr); }
-        if (FAILED(hr)) { wchar_t b[32]; swprintf(b, 32, L"0x%08lX", (unsigned long)hr); uiLog(wstring(L"음성으로 읽지 못했습니다 (") + b + L")."); }
-        logFile(L"읽기: " + last);
-    }
-    void stop() { retried = true; if (v) v->Speak(L"", SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr); }
-    // 다 읽었는가. 읽기 시작하자마자 끝났다고 나오면 소리가 나오지 않은 것이므로 평범한 방식으로 한 번 더 읽는다
-    bool done() {
-        if (!v) return true;
-        if (WaitForSingleObject(v->SpeakCompleteEvent(), 0) != WAIT_OBJECT_0) return false;
-        ULONGLONG took = GetTickCount64() - saidAt;
-        if (!retried && took < 150 + 40 * (ULONGLONG)last.size()) {
-            retried = true; logFile(L"읽기가 " + std::to_wstring(took) + L"ms 만에 끝나 다시 읽습니다.");
-            v->Speak(last.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML, nullptr); saidAt = GetTickCount64();
-            return false;
+        wstring plain = ko + (ko.empty() || en.empty() ? L"" : L" ") + en;
+        ULONGLONG t0 = GetTickCount64(); vector<int16_t> pcm;
+        player.stop(); direct = false;
+        if (synth(x, pcm)) {
+            // 평균 크기를 기준으로 키운다. 음성마다 녹음된 크기가 달라서 작은 음성(영어)은 더 많이 키워진다
+            double sum = 0; size_t n = 0;
+            for (int16_t q : pcm) if (q > 300 || q < -300) { sum += (double)q * q; n++; }
+            double rms = n ? sqrt(sum / n) / 32768.0 : 0.05, gain = std::min(30.0, 0.42 * (cfg.volume / 100.0) / std::max(rms, 0.002));
+            for (int16_t &q : pcm) q = (int16_t)(tanh(q / 32768.0 * gain) * 32000);   // 넘치는 부분은 부드럽게 눌러 준다
+            size_t len = pcm.size();
+            if (player.play(std::move(pcm), true)) { wchar_t b[64]; swprintf(b, 64, L" (만들기 %dms, 길이 %dms, 증폭 %.1f배)", (int)(GetTickCount64() - t0), (int)(len * 1000 / 22050), gain); logFile(L"읽기: " + plain + b); return; }
         }
-        if (!retried) { retried = true; logFile(L"읽기 끝: " + std::to_wstring(took) + L"ms"); }
-        return true;
+        // 실패하면 Windows 음성 출력을 그대로 쓴다
+        direct = true;
+        {   // 고른 출력 장치로 보낸다
+            UINT dev = outId(); ISpMMSysAudio *a = nullptr; bool set = false;
+            if (dev != WAVE_MAPPER && SUCCEEDED(CoCreateInstance(CLSID_SpMMAudioOut, nullptr, CLSCTX_ALL, IID_ISpMMSysAudio, (void **)&a))) {
+                set = SUCCEEDED(a->SetDeviceId(dev)) && SUCCEEDED(v->SetOutput(a, TRUE)); a->Release();
+            }
+            if (!set) v->SetOutput(nullptr, TRUE);
+        }
+        v->SetVolume((USHORT)std::min(100, cfg.volume));
+        HRESULT hr = v->Speak(x.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_XML, nullptr);
+        if (FAILED(hr)) hr = v->Speak(plain.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML, nullptr);
+        if (FAILED(hr)) { wchar_t b[32]; swprintf(b, 32, L"0x%08lX", (unsigned long)hr); uiLog(wstring(L"음성으로 읽지 못했습니다 (") + b + L")."); }
+        else logFile(L"읽기(Windows 출력): " + plain);
     }
+    void stop() { player.stop(); if (v && direct) v->Speak(L"", SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr); }
+    bool done() { if (!v) return true; return direct ? WaitForSingleObject(v->SpeakCompleteEvent(), 0) == WAIT_OBJECT_0 : player.speechDone(); }
 };
 static const wchar_t *spokenError(const wstring &err) {
     if (err.find(L"알아듣지") != wstring::npos) return L"알아듣지 못했습니다. 다시 말해 주세요.";
@@ -1084,7 +1119,7 @@ static void pollKeys() {
 }
 
 // ------------------------------------------------------------------ 창
-static HWND hBtnText, hMic, hWait, hSpeak, hOv, hTest, hVol, hModel, hProg, hLog, hKey, hOut, hUpdate;
+static HWND hBtnText, hMic, hWait, hSpeak, hOv, hTest, hVol, hModel, hProg, hLog, hKey, hOut, hUpdate, hVolText;
 static HFONT font, fontBold, fontTitle; static int dpi = 96;
 static HICON iconBig; static wstring statusText = L"시작하는 중"; static int gameUp = -1;
 static const COLORREF C_BG = RGB(13, 12, 32), C_PANEL = RGB(22, 21, 48), C_LINE = RGB(46, 44, 86), C_TEXT = RGB(232, 236, 244),
@@ -1149,7 +1184,7 @@ static void buildUi() {
     ctl(L"BUTTON", L"키 만드는 곳", BS_OWNERDRAW | WS_TABSTOP, 426, 268, 114, 30, ID_KEY_OPEN);
     ctl(L"STATIC", L"확인 대기", 0, 24, 312, 94, 20);
     hWait = ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 124, 308, 90, 200, ID_WAIT);
-    ctl(L"STATIC", L"소리 크기", 0, 240, 312, 66, 20);
+    hVolText = ctl(L"STATIC", (L"소리 " + std::to_wstring(cfg.volume) + L"%").c_str(), 0, 240, 312, 72, 20);
     hVol = ctl(TRACKBAR_CLASSW, L"", TBS_NOTICKS | TBS_FIXEDLENGTH | WS_TABSTOP, 304, 306, 240, 28, ID_VOLUME);
     hSpeak = ctl(L"BUTTON", L"보낼 문장과 결과를 소리로 읽어 주기", BS_OWNERDRAW | WS_TABSTOP, 24, 350, 256, 24, ID_SPEAK);
     hOv = ctl(L"BUTTON", L"게임 화면 위에 안내 표시", BS_OWNERDRAW | WS_TABSTOP, 290, 350, 250, 24, ID_OVERLAY);
@@ -1181,7 +1216,7 @@ static void buildUi() {
     int waits[] = {5, 8, 12, 20}; sel = 1;
     for (int i = 0; i < 4; i++) { SendMessageW(hWait, CB_ADDSTRING, 0, (LPARAM)(std::to_wstring(waits[i]) + L"초").c_str()); if (waits[i] == cfg.wait) sel = i; }
     SendMessageW(hWait, CB_SETCURSEL, sel, 0);
-    SendMessageW(hVol, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100)); SendMessageW(hVol, TBM_SETPOS, TRUE, cfg.volume);
+    SendMessageW(hVol, TBM_SETRANGE, TRUE, MAKELPARAM(0, 200)); SendMessageW(hVol, TBM_SETPOS, TRUE, cfg.volume);
     showButton();
 }
 static void roundBox(HDC dc, RECT r, int rad, COLORREF fill, COLORREF line) {
@@ -1361,7 +1396,7 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             iniSet(L"model", k); SetEvent(evReload);
         }
         return 0; }
-    case WM_HSCROLL: cfg.volume = (int)SendMessageW(hVol, TBM_GETPOS, 0, 0); InvalidateRect(hVol, nullptr, FALSE); if (LOWORD(w) == TB_ENDTRACK) { iniSet(L"volume", std::to_wstring(cfg.volume)); beep({659}); } return 0;
+    case WM_HSCROLL: cfg.volume = (int)SendMessageW(hVol, TBM_GETPOS, 0, 0); InvalidateRect(hVol, nullptr, FALSE); SetWindowTextW(hVolText, (L"소리 " + std::to_wstring(cfg.volume) + L"%").c_str()); if (LOWORD(w) == TB_ENDTRACK) { iniSet(L"volume", std::to_wstring(cfg.volume)); beep({659}); } return 0;
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)w; HWND c = (HWND)l;
         if (c == hLog) { SetTextColor(dc, C_TEXT); SetBkColor(dc, C_PANEL); return (LRESULT)brPanel; }
