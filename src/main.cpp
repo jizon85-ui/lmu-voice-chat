@@ -45,7 +45,7 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.3.0"
+#define APP_VERSION L"1.3.1"
 #define IDR_VAD 101
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED, WM_APP_LOGIN };
 enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE, ID_KEEPMIC };
@@ -157,7 +157,7 @@ static void loadConfig() {
     wchar_t e[512];   // 아래 둘은 자동 테스트용
     if (GetEnvironmentVariableW(L"LMUVC_FAKE_WAV", e, 512)) cfg.fakeWav = e;
     if (GetEnvironmentVariableW(L"LMUVC_GEMINI_KEY", e, 512)) cfg.key = U(e);
-    if (GetEnvironmentVariableW(L"LMUVC_FAKE_HEARD", e, 512)) cfg.fakeHeard = e;
+    if (GetEnvironmentVariableW(L"LMUVC_FAKE_HEARD", e, 512)) cfg.fakeHeard = wstring(e) == L"ko" ? L"접촉해서 미안합니다" : e;
     if (GetEnvironmentVariableW(L"LMUVC_NO_BROWSER", e, 512)) cfg.noBrowser = true;
 }
 static void saveButton(const Button &b) {
@@ -759,7 +759,8 @@ static const char *GPT_SYS =
     "The text is Korean or English and may contain recognition mistakes. Reply with only the final chat message in short, natural English: "
     "translate Korean into the English a racer would type; for English, fix only obvious recognition mistakes. "
     "Keep car numbers and names. One line, no quotes, no explanations.";
-static string gptModel; static bool gptReason = true;   // 생각 단계를 줄이는 설정. 모델이 거부하면 빼고 다시 보낸다
+static string gptModel; static std::mutex gptMutex;
+static const char *GPT_EFFORT[] = {"none", "minimal", "low", ""}; static int gptEffort = 0;   // 생각 단계를 가장 짧게. 모델이 거부하면 다음 단계로 내려간다
 static string gptPickModel(const string &token) {   // 로그인한 계정이 쓸 수 있는 모델 가운데 가벼운 것을 고른다
     Http r = http(L"GET", cfg.openaiUrl + L"/v1/models", "", (L"Authorization: Bearer " + W(token) + L"\r\n").c_str(), 8000);
     if (r.status != 200) { logFile(L"ChatGPT 모델 목록 실패 " + std::to_wstring(r.status) + L": " + W(r.body.substr(0, 200))); return ""; }
@@ -777,15 +778,16 @@ static string gptPickModel(const string &token) {   // 로그인한 계정이 �
     return light.empty() ? first : light;
 }
 static string gptText(const string &text, Result &r) {
-    Http res; string code;
-    for (int attempt = 0; attempt < 4; attempt++) {
+    Http res; string code; bool retried = false;
+    std::lock_guard<std::mutex> lk(gptMutex);
+    for (int attempt = 0; attempt < 7; attempt++) {
         wstring err; string token = chatgptToken(err, attempt > 0 && res.status == 401);
         if (token.empty()) { r.err = err; r.errSub = L"앱 창에서 로그인 버튼을 눌러 주세요"; return ""; }
         if (gptModel.empty()) gptModel = U(cfg.chatgptModel);
         if (gptModel.empty()) { gptModel = gptPickModel(token); if (!gptModel.empty()) logFile(L"ChatGPT 모델: " + W(gptModel)); }
         if (gptModel.empty()) { r.err = L"ChatGPT에 연결하지 못했습니다"; r.errSub = L"쓸 수 있는 모델을 찾지 못했습니다"; return ""; }
         string body = "{\"model\":" + jstr(gptModel) + ",\"instructions\":" + jstr(GPT_SYS) + ",\"input\":[{\"role\":\"user\",\"content\":" + jstr(text) + "}]," +
-            (gptReason ? "\"reasoning\":{\"effort\":\"low\"}," : "") + "\"store\":false,\"stream\":true}";
+            (*GPT_EFFORT[gptEffort] ? "\"reasoning\":{\"effort\":\"" + string(GPT_EFFORT[gptEffort]) + "\"}," : string()) + "\"store\":false,\"stream\":true}";
         res = http(L"POST", cfg.openaiUrl + L"/v1/responses", body, (L"Content-Type: application/json\r\nAuthorization: Bearer " + W(token) + L"\r\n").c_str(), 20000);
         string out; code.clear();
         if (res.status == 200) {   // 이 방식은 스트림으로만 응답한다
@@ -805,9 +807,9 @@ static string gptText(const string &text, Result &r) {
             if (code.empty()) code = "empty";
         } else { Json j(res.body); Json::V v = j.val(); code = v.get("error").get("code").s; }
         logFile(L"ChatGPT 응답 " + std::to_wstring(res.status) + L" 오류 " + std::to_wstring(res.error) + L" " + W(code) + L" 모델 " + W(gptModel) + L": " + W(res.body.substr(0, 300)));
-        if (res.status == 400 && gptReason) { gptReason = false; continue; }
-        if (res.status == 401 && attempt == 0) continue;   // 토큰을 새로 받아 한 번 더
-        if ((res.status == 0 || res.status >= 500) && attempt == 0) continue;
+        if (res.status == 400 && gptEffort < 3) { gptEffort++; continue; }
+        if (res.status == 401 && !retried) { retried = true; continue; }   // 토큰을 새로 받아 한 번 더
+        if ((res.status == 0 || res.status >= 500) && !retried) { retried = true; continue; }
         break;
     }
     if (code.find("not_eligible") != string::npos) { r.err = L"지금 요금제로는 쓸 수 없습니다"; r.errSub = L"ChatGPT Plus나 Pro 요금제에서만 됩니다"; }
@@ -816,6 +818,16 @@ static string gptText(const string &text, Result &r) {
     else if (res.status == 401) { r.err = L"ChatGPT에 다시 로그인해 주세요"; r.errSub = L"앱 창에서 로그인 버튼을 눌러 주세요"; }
     else { r.err = L"ChatGPT 오류 " + std::to_wstring(res.status); r.errSub = code.empty() ? L"잠시 뒤 다시 시도해 주세요" : W(code); }
     return "";
+}
+static void gptWarm() {   // 말하는 동안 토큰을 갱신하고, 모델을 골라 두고, 연결을 열어 둔다
+    if (!isChatgpt() || !loggedIn()) return;
+    std::thread([] {
+        std::lock_guard<std::mutex> lk(gptMutex);
+        wstring err; string token = chatgptToken(err); if (token.empty()) return;
+        if (gptModel.empty()) gptModel = U(cfg.chatgptModel);
+        if (gptModel.empty()) { gptModel = gptPickModel(token); if (!gptModel.empty()) logFile(L"ChatGPT 모델: " + W(gptModel)); }
+        else http(L"GET", cfg.openaiUrl + L"/v1/models", "", (L"Authorization: Bearer " + W(token) + L"\r\n").c_str(), 5000);
+    }).detach();
 }
 static bool hasSpeech(const vector<float> &pcm) {   // 말소리가 없으면 인식을 건너뛴다
     if (!vctx) return true;
@@ -833,8 +845,11 @@ static Result understand(const vector<float> &pcm, const std::function<void(cons
     if (r.h.text.empty()) { r.err = L"알아듣지 못했습니다"; r.errSub = L"다시 말씀해 주세요"; return r; }
     r.msg = r.h.text;
     if (isChatgpt()) {
+        if (!hasHangul(r.h.text)) return r;   // 영어로 말했으면 GPT를 거치지 않고 그대로 쓴다
         if (onHeard) onHeard(W(r.h.text));
+        ULONGLONG t = GetTickCount64();
         r.msg = gptText(r.h.text, r);
+        uiLog(L"GPT 번역 " + std::to_wstring(GetTickCount64() - t) + L"ms (" + W(gptModel) + (*GPT_EFFORT[gptEffort] ? L", 생각 " + W(GPT_EFFORT[gptEffort]) : L"") + L")");
         if (r.err.empty() && hasHangul(r.msg)) { r.msg.clear(); r.err = L"번역하지 못해 보내지 않았습니다"; r.errSub = W(r.h.text); }
         return r;
     }
@@ -1153,7 +1168,7 @@ static bool confirmSend(Speaker &sp) {
 }
 static void oneMessage(Speaker &sp, const Ev &start) {
     struct Busy { Busy() { busy = true; } ~Busy() { busy = false; } } guard;
-    gemWarm();
+    gemWarm(); gptWarm();
     overlay(L_REC, L"듣고 있습니다", L"말씀하세요", L"누르고 있었다면 떼고, 짧게 눌렀다면 다시 누르면 끝납니다");
     uiStatus(L"듣고 있습니다");
     vector<float> pcm;
