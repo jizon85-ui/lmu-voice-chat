@@ -6,5 +6,5 @@ x86_64-w64-mingw32-windres app.rc -O coff -o "$O/app.res"
 x86_64-w64-mingw32-g++-posix -std=c++17 -O2 -Wall -Wno-unknown-pragmas -Wno-cast-function-type -municode -mwindows -static -D_WIN32_WINNT=0x0A00 -DNOMINMAX \
   -I"$W/include" -I"$W/ggml/include" main.cpp "$O/app.res" -o "$O/LMUVoiceChat.exe" \
   "$B/src/libwhisper.a" "$B/ggml/src/ggml.a" "$B/ggml/src/ggml-cpu.a" "$B/ggml/src/ggml-base.a" \
-  -lwinhttp -lbcrypt -lhid -lwinmm -lcomctl32 -lole32 -lcrypt32 -lsapi -luuid -lgdi32 -lmsimg32 -ladvapi32 -lshell32 -s
+  -lwinhttp -lbcrypt -lhid -lwinmm -lcomctl32 -lole32 -lcrypt32 -lsapi -luuid -lgdi32 -lmsimg32 -ladvapi32 -lshell32 -lws2_32 -s
 ls -l "$O/LMUVoiceChat.exe"

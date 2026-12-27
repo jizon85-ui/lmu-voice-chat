@@ -30,6 +30,7 @@ extern "C" {
 #include <io.h>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <map>
@@ -44,9 +45,9 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.2.6"
+#define APP_VERSION L"1.3.0"
 #define IDR_VAD 101
-enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED };
+enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED, WM_APP_LOGIN };
 enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE, ID_KEEPMIC };
 enum { TIMER_KEYS = 1, TIMER_HIDE = 2, TIMER_PLACE = 3 };
 
@@ -97,7 +98,8 @@ struct Button { bool key = false; int code = 39; wstring path = L"VID_1234&PID_B
 struct Config {
     std::mutex m;
     Button button;
-    wstring mic, out, model = L"gemini", translateUrl, geminiUrl, geminiModel, fakeWav;   // model: gemini, turbo, small
+    wstring mic, out, model = L"gemini", translateUrl, geminiUrl, geminiModel, fakeWav, fakeHeard, openaiUrl, authUrl, chatgptModel, localModel;   // model: gemini, chatgpt, turbo, small
+    bool noBrowser = false;
     string key;   // 제미나이 API 키. 파일에는 Windows 계정으로 암호화해서 저장한다
     int wait = 8, volume = 70, port = 6397;
     bool speak = true, overlay = true, test = false, keepMic = false;
@@ -113,14 +115,14 @@ static void iniSet(const wchar_t *k, const wstring &v) {
     }
     WritePrivateProfileStringW(L"app", k, v.c_str(), iniPath().c_str());
 }
-static string loadKey() {
-    wstring hex = iniGet(L"gemini_key", L""); string raw;
+static string loadSecret(const wchar_t *name) {
+    wstring hex = iniGet(name, L""); string raw;
     for (size_t i = 0; i + 1 < hex.size(); i += 2) raw += (char)wcstol(hex.substr(i, 2).c_str(), nullptr, 16);
     DATA_BLOB in{(DWORD)raw.size(), (BYTE *)raw.data()}, out{};
     if (raw.empty() || !CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, 0, &out)) return "";
     string k((char *)out.pbData, out.cbData); LocalFree(out.pbData); return k;
 }
-static bool saveKey(const string &k) {
+static bool saveSecret(const wchar_t *name, const string &k) {
     wstring hex;
     if (!k.empty()) {
         DATA_BLOB in{(DWORD)k.size(), (BYTE *)k.data()}, out{};
@@ -128,7 +130,7 @@ static bool saveKey(const string &k) {
         for (DWORD i = 0; i < out.cbData; i++) { wchar_t b[3]; swprintf(b, 3, L"%02x", out.pbData[i]); hex += b; }
         LocalFree(out.pbData);
     }
-    iniSet(L"gemini_key", hex); return true;
+    iniSet(name, hex); return true;
 }
 static void loadConfig() {
     cfg.button.key = iniGet(L"button_type", L"pad") == L"key";
@@ -139,7 +141,11 @@ static void loadConfig() {
     cfg.model = iniGet(L"model", L"gemini");
     cfg.geminiUrl = iniGet(L"gemini_url", L"https://generativelanguage.googleapis.com");
     cfg.geminiModel = iniGet(L"gemini_model", L"gemini-flash-lite-latest");
-    cfg.key = loadKey();
+    cfg.key = loadSecret(L"gemini_key");
+    cfg.openaiUrl = iniGet(L"openai_url", L"https://api.openai.com");
+    cfg.authUrl = iniGet(L"chatgpt_auth_url", L"https://auth.openai.com");
+    cfg.chatgptModel = iniGet(L"chatgpt_model", L"");
+    cfg.localModel = iniGet(L"local_model", L"turbo");
     cfg.wait = std::max(3, std::min(30, _wtoi(iniGet(L"wait", L"8").c_str())));
     cfg.volume = std::max(0, std::min(200, _wtoi(iniGet(L"volume", L"70").c_str())));
     cfg.port = _wtoi(iniGet(L"port", L"6397").c_str());
@@ -151,6 +157,8 @@ static void loadConfig() {
     wchar_t e[512];   // 아래 둘은 자동 테스트용
     if (GetEnvironmentVariableW(L"LMUVC_FAKE_WAV", e, 512)) cfg.fakeWav = e;
     if (GetEnvironmentVariableW(L"LMUVC_GEMINI_KEY", e, 512)) cfg.key = U(e);
+    if (GetEnvironmentVariableW(L"LMUVC_FAKE_HEARD", e, 512)) cfg.fakeHeard = e;
+    if (GetEnvironmentVariableW(L"LMUVC_NO_BROWSER", e, 512)) cfg.noBrowser = true;
 }
 static void saveButton(const Button &b) {
     iniSet(L"button_type", b.key ? L"key" : L"pad");
@@ -296,7 +304,8 @@ static const ModelInfo MODELS[] = {
     {L"turbo", L"ggml-large-v3-turbo-q5_0.bin", L"정확하게 (권장, 547MB)", "e050f7970618a659205450ad97eb95a18d69c9ee"},
     {L"small", L"ggml-small.bin", L"가볍게 (느린 PC용, 466MB)", "55356645c2b361a969dfd0ef2c5a50d530afd8d5"},
 };
-static const ModelInfo &currentModel() { std::lock_guard<std::mutex> l(cfg.m); return cfg.model == L"small" ? MODELS[1] : MODELS[0]; }
+static const ModelInfo &currentModel() { std::lock_guard<std::mutex> l(cfg.m); return cfg.model == L"small" || (cfg.model == L"chatgpt" && cfg.localModel == L"small") ? MODELS[1] : MODELS[0]; }
+static bool isChatgpt() { std::lock_guard<std::mutex> l(cfg.m); return cfg.model == L"chatgpt"; }
 static bool isGemini() { std::lock_guard<std::mutex> l(cfg.m); return cfg.model == L"gemini"; }
 static string getKey() { std::lock_guard<std::mutex> l(cfg.m); return cfg.key; }
 
@@ -305,6 +314,7 @@ struct Hash {
     explicit Hash(bool sha256) : len(sha256 ? 32 : 20) { BCryptOpenAlgorithmProvider(&a, sha256 ? BCRYPT_SHA256_ALGORITHM : BCRYPT_SHA1_ALGORITHM, nullptr, 0); BCryptCreateHash(a, &h, nullptr, 0, nullptr, 0, 0); }
     ~Hash() { if (h) BCryptDestroyHash(h); if (a) BCryptCloseAlgorithmProvider(a, 0); }
     void add(const char *p, size_t n) { BCryptHashData(h, (PUCHAR)p, (ULONG)n, 0); }
+    string raw() { UCHAR d[32]; BCryptFinishHash(h, d, len, 0); return string((char *)d, len); }
     string hex() { UCHAR d[32]; BCryptFinishHash(h, d, len, 0); char o[65]; for (int i = 0; i < len; i++) sprintf(o + i * 2, "%02x", d[i]); return o; }
 };
 
@@ -587,6 +597,226 @@ static void gemWarm() {   // 말하는 동안 미리 연결해 둔다
     string key = getKey(); if (key.empty() || !isGemini()) return;
     std::thread([key] { http(L"GET", cfg.geminiUrl + L"/v1beta/models?pageSize=1", "", gemHeaders(key).c_str(), 5000); }).detach();
 }
+
+// ------------------------------------------------------------------ ChatGPT 구독 로그인 (Sign in with ChatGPT)
+// 이 방식은 음성을 받지 않는다. 그래서 말은 이 PC에서 글로 바꾸고, GPT는 채팅 문장으로 다듬고 번역하는 일만 한다.
+// 로그인 정보는 Windows 계정으로 암호화해서 settings.ini에만 둔다.
+static HANDLE evSignal, evReload;
+struct Login { string client, access, refresh; long long expiry = 0; };
+static std::mutex loginMutex; static Login login; static std::atomic<bool> loggingIn{false};
+static const char *OA_RESOURCE = "https://api.openai.com/v1";
+static const wchar_t *FORM = L"Content-Type: application/x-www-form-urlencoded\r\n";
+static void saveLogin() { saveSecret(L"chatgpt_token", login.client + "\n" + login.access + "\n" + login.refresh + "\n" + std::to_string(login.expiry)); }
+static void loadLogin() {
+    string t = loadSecret(L"chatgpt_token"), part[4]; int k = 0;
+    for (char c : t) { if (c == '\n') { if (++k > 3) break; } else part[k] += c; }
+    login.client = part[0]; login.access = part[1]; login.refresh = part[2]; login.expiry = atoll(part[3].c_str());
+}
+static bool loggedIn() { std::lock_guard<std::mutex> l(loginMutex); return !login.refresh.empty(); }
+static string enc(const string &t) {
+    string q;
+    for (unsigned char c : t) { if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') q += (char)c; else { char b[4]; sprintf(b, "%%%02X", c); q += b; } }
+    return q;
+}
+static string b64url(const string &d) {
+    string o = b64(d);
+    for (char &c : o) { if (c == '+') c = '-'; else if (c == '/') c = '_'; }
+    while (!o.empty() && o.back() == '=') o.pop_back();
+    return o;
+}
+static string rnd(int n) { string b(n, 0); BCryptGenRandom(nullptr, (PUCHAR)&b[0], n, BCRYPT_USE_SYSTEM_PREFERRED_RNG); return b; }
+static string query(const string &q, const char *key) {
+    string k = string(key) + "="; size_t i = 0;
+    while (i < q.size()) {
+        size_t e = q.find('&', i); if (e == string::npos) e = q.size();
+        if (q.compare(i, k.size(), k) == 0) {
+            string v;
+            for (size_t j = i + k.size(); j < e; j++) {
+                if (q[j] == '+') v += ' ';
+                else if (q[j] == '%' && j + 2 < e) { v += (char)strtol(q.substr(j + 1, 2).c_str(), nullptr, 16); j += 2; }
+                else v += q[j];
+            }
+            return v;
+        }
+        i = e + 1;
+    }
+    return "";
+}
+static bool takeTokens(const string &body) {   // loginMutex를 잡은 상태에서 부른다
+    Json j(body); Json::V v = j.val();
+    string a = v.get("access_token").s; if (a.empty()) return false;
+    login.access = a;
+    if (!v.get("refresh_token").s.empty()) login.refresh = v.get("refresh_token").s;   // 돌려 쓰지 않는 새 토큰으로 바꾼다
+    long long life = atoll(v.get("expires_in").s.c_str()); login.expiry = (long long)time(nullptr) + (life > 0 ? life : 3600);
+    saveLogin(); return true;
+}
+static string chatgptToken(wstring &err, bool force = false) {
+    std::lock_guard<std::mutex> l(loginMutex);
+    if (login.refresh.empty()) { err = L"ChatGPT 로그인이 필요합니다"; return ""; }
+    if (!force && !login.access.empty() && (long long)time(nullptr) < login.expiry - 120) return login.access;
+    string body = "grant_type=refresh_token&client_id=" + enc(login.client) + "&refresh_token=" + enc(login.refresh) + "&resource=" + enc(OA_RESOURCE);
+    Http r = http(L"POST", cfg.authUrl + L"/api/accounts/oauth/token", body, FORM, 10000);
+    if (r.status == 200 && takeTokens(r.body)) return login.access;
+    logFile(L"ChatGPT 토큰 갱신 실패 " + std::to_wstring(r.status) + L" 오류 " + std::to_wstring(r.error) + L": " + W(r.body.substr(0, 200)));
+    if (r.status == 400 || r.status == 401) {   // 로그인이 만료되었거나 취소되었다
+        login.access.clear(); login.refresh.clear(); login.expiry = 0; saveLogin();
+        PostMessageW(hMain, WM_APP_LOGIN, 0, 0); err = L"ChatGPT에 다시 로그인해 주세요"; return "";
+    }
+    err = L"ChatGPT에 연결하지 못했습니다"; return "";
+}
+static void logout() {
+    string rt, client;
+    { std::lock_guard<std::mutex> l(loginMutex); rt = login.refresh; client = login.client; login.access.clear(); login.refresh.clear(); login.expiry = 0; saveLogin(); }
+    if (rt.empty()) return;
+    std::thread([rt, client] {   // 서버에서도 로그인을 취소한다
+        Http c = http(L"GET", cfg.authUrl + L"/.well-known/openid-configuration", "", nullptr, 8000);
+        if (c.status != 200) return;
+        Json j(c.body); string ep = j.val().get("revocation_endpoint").s;
+        if (ep.rfind("http", 0) == 0) http(L"POST", W(ep), "token=" + enc(rt) + "&token_type_hint=refresh_token&client_id=" + enc(client), FORM, 8000);
+    }).detach();
+}
+static void loginThread() {
+    struct Done { ~Done() { loggingIn = false; PostMessageW(hMain, WM_APP_LOGIN, 0, 0); } } done;
+    WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd);
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, 0); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); int port = 0;
+    for (int p = 1455; p < 1465 && !port; p++) { a.sin_port = htons((u_short)p); if (bind(ls, (sockaddr *)&a, sizeof a) == 0) port = p; }
+    if (!port || listen(ls, 4)) { uiLog(L"로그인을 받을 준비를 하지 못했습니다. 잠시 뒤 다시 눌러 주세요."); closesocket(ls); return; }
+    string verifier = b64url(rnd(48)), state = b64url(rnd(24)), nonce = b64url(rnd(24));
+    Hash h(true); h.add(verifier.data(), verifier.size()); string challenge = b64url(h.raw());
+    string host = U(iniGet(L"chatgpt_host", L""));
+    if (host.empty()) {
+        string g = rnd(16); char b[64];
+        sprintf(b, "urn:uuid:%02x%02x%02x%02x-%02x%02x-4%01x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", (uint8_t)g[0], (uint8_t)g[1], (uint8_t)g[2], (uint8_t)g[3], (uint8_t)g[4], (uint8_t)g[5],
+                (uint8_t)g[6] & 15, (uint8_t)g[7], ((uint8_t)g[8] & 0x3f) | 0x80, (uint8_t)g[9], (uint8_t)g[10], (uint8_t)g[11], (uint8_t)g[12], (uint8_t)g[13], (uint8_t)g[14], (uint8_t)g[15]);
+        host = b; iniSet(L"chatgpt_host", W(host));
+    }
+    string client; { std::lock_guard<std::mutex> l(loginMutex); client = login.client; }
+    bool fresh = client.empty();
+    string redirect = "http://127.0.0.1:" + std::to_string(port) + "/auth/callback";
+    string url = U(cfg.authUrl) + "/api/accounts/authorize?client_id=" + enc(fresh ? "dynamic_agent_client" : client) + (fresh ? "&agent_name_hint=" + enc("LMU Voice Chat") : "") +
+        "&ext_agent_host_id=" + enc(host) + "&response_type=code&redirect_uri=" + enc(redirect) + "&scope=" + enc("openid profile email offline_access resource.invoke chatgpt.tokens.use.direct") +
+        "&resource=" + enc(OA_RESOURCE) + "&state=" + state + "&nonce=" + nonce + "&code_challenge_method=S256&code_challenge=" + challenge;
+    if (cfg.noBrowser) { wstring u = W(url); std::thread([u] { http(L"GET", u, "", nullptr, 8000); }).detach(); }   // 자동 테스트용
+    else ShellExecuteW(nullptr, L"open", W(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    uiLog(L"브라우저에서 ChatGPT 로그인을 마쳐 주세요. 5분 안에 끝내면 됩니다.");
+    ULONGLONG until = GetTickCount64() + 300000; string code, gotClient; bool ok = false, denied = false;
+    while (!quitting && GetTickCount64() < until && !ok && !denied) {
+        fd_set f; FD_ZERO(&f); FD_SET(ls, &f); timeval tv{1, 0};
+        if (select(0, &f, nullptr, nullptr, &tv) <= 0) continue;
+        SOCKET c = accept(ls, nullptr, nullptr); if (c == INVALID_SOCKET) continue;
+        DWORD to = 3000; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to, sizeof to);
+        string req; char buf[4096]; int n;
+        while (req.find("\r\n\r\n") == string::npos && req.size() < 16384 && (n = recv(c, buf, sizeof buf, 0)) > 0) req.append(buf, n);
+        size_t s1 = req.find(' '), s2 = s1 == string::npos ? s1 : req.find(' ', s1 + 1);
+        string path = s2 == string::npos ? "" : req.substr(s1 + 1, s2 - s1 - 1), msg = "잘못된 요청입니다.";
+        bool hit = path.rfind("/auth/callback", 0) == 0;
+        if (hit) {
+            size_t qm = path.find('?'); string q = qm == string::npos ? "" : path.substr(qm + 1);
+            if (query(q, "state") != state) msg = "요청이 일치하지 않습니다. 앱에서 로그인 버튼을 다시 눌러 주세요.";
+            else if (!query(q, "error").empty()) { denied = true; msg = "로그인이 취소되었습니다."; }
+            else { code = query(q, "code"); gotClient = query(q, "client_id"); ok = !code.empty(); if (ok) msg = "로그인이 끝났습니다. 이 창을 닫고 LMU Voice Chat으로 돌아가세요."; }
+        }
+        string page = "<!doctype html><meta charset=\"utf-8\"><title>LMU Voice Chat</title><body style=\"font-family:sans-serif;background:#0d0c20;color:#e8ecf4;text-align:center;padding-top:80px\"><h2>" + msg + "</h2></body>";
+        string out = string(hit ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + std::to_string(page.size()) + "\r\nConnection: close\r\n\r\n" + page;
+        send(c, out.data(), (int)out.size(), 0); shutdown(c, SD_SEND); closesocket(c);
+    }
+    closesocket(ls);
+    if (!ok) { if (!quitting) uiLog(denied ? L"ChatGPT 로그인이 취소되었습니다." : L"ChatGPT 로그인이 끝나지 않았습니다. 로그인 버튼을 다시 눌러 주세요."); return; }
+    if (fresh) { if (gotClient.empty()) { uiLog(L"ChatGPT가 앱 등록 정보를 주지 않아 로그인하지 못했습니다."); return; } client = gotClient; }
+    else if (!gotClient.empty() && gotClient != client) { uiLog(L"ChatGPT가 다른 앱 정보를 돌려주어 로그인하지 않았습니다."); return; }
+    string body = "grant_type=authorization_code&client_id=" + enc(client) + "&code=" + enc(code) + "&code_verifier=" + verifier + "&redirect_uri=" + enc(redirect) + "&resource=" + enc(OA_RESOURCE);
+    Http r = http(L"POST", cfg.authUrl + L"/api/accounts/oauth/token", body, FORM, 15000);
+    bool good = false;
+    if (r.status == 200) {
+        Json j(r.body); Json::V v = j.val(); string idt = v.get("id_token").s, scope = v.get("scope").s; bool nonceOk = true;
+        size_t d1 = idt.find('.'), d2 = d1 == string::npos ? d1 : idt.find('.', d1 + 1);
+        if (d2 != string::npos) {   // 이 로그인 요청에 대한 응답인지 확인한다
+            string pl = idt.substr(d1 + 1, d2 - d1 - 1), raw; for (char &c : pl) { if (c == '-') c = '+'; else if (c == '_') c = '/'; }
+            static const string T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; unsigned acc = 0; int bits = 0;
+            for (char c : pl) { size_t k = T.find(c); if (k == string::npos) break; acc = acc << 6 | (unsigned)k; bits += 6; if (bits >= 8) { bits -= 8; raw += (char)(acc >> bits & 255); } }
+            Json k(raw); string got = k.val().get("nonce").s; nonceOk = got.empty() || got == nonce;
+        }
+        if (!nonceOk) uiLog(L"ChatGPT 응답이 이 로그인 요청과 맞지 않아 로그인하지 않았습니다.");
+        else if (!scope.empty() && scope.find("chatgpt.tokens.use.direct") == string::npos) uiLog(L"이 계정은 구독 사용량을 다른 앱에서 쓸 수 없습니다. Plus나 Pro 요금제인지 확인해 주세요.");
+        else { std::lock_guard<std::mutex> l(loginMutex); login.client = client; login.refresh.clear(); good = takeTokens(r.body) && !login.refresh.empty(); }
+    }
+    if (!good) {
+        logFile(L"ChatGPT 로그인 실패 " + std::to_wstring(r.status) + L" 오류 " + std::to_wstring(r.error) + L": " + W(r.body.substr(0, 200)));
+        if (r.body.find("invalid_client") != string::npos) { std::lock_guard<std::mutex> l(loginMutex); login.client.clear(); saveLogin(); }
+        uiLog(L"ChatGPT 로그인을 마치지 못했습니다 (" + std::to_wstring(r.status) + L").");
+        return;
+    }
+    uiLog(L"ChatGPT에 로그인했습니다.");
+    SetEvent(evReload);
+}
+static string jstr(const string &t) {
+    string o = "\"";
+    for (unsigned char c : t) { if (c == '"' || c == '\\') { o += '\\'; o += (char)c; } else if (c < 0x20) { char b[8]; sprintf(b, "\\u%04x", c); o += b; } else o += (char)c; }
+    return o + "\"";
+}
+static const char *GPT_SYS =
+    "You turn speech-recognized text from a sim racing driver into an in-game chat message for other drivers. "
+    "The text is Korean or English and may contain recognition mistakes. Reply with only the final chat message in short, natural English: "
+    "translate Korean into the English a racer would type; for English, fix only obvious recognition mistakes. "
+    "Keep car numbers and names. One line, no quotes, no explanations.";
+static string gptModel; static bool gptReason = true;   // 생각 단계를 줄이는 설정. 모델이 거부하면 빼고 다시 보낸다
+static string gptPickModel(const string &token) {   // 로그인한 계정이 쓸 수 있는 모델 가운데 가벼운 것을 고른다
+    Http r = http(L"GET", cfg.openaiUrl + L"/v1/models", "", (L"Authorization: Bearer " + W(token) + L"\r\n").c_str(), 8000);
+    if (r.status != 200) { logFile(L"ChatGPT 모델 목록 실패 " + std::to_wstring(r.status) + L": " + W(r.body.substr(0, 200))); return ""; }
+    Json j(r.body); Json::V root = j.val(); string first, light;
+    const auto &items = root.get("models").a.empty() ? root.get("data").a : root.get("models").a;
+    for (auto &m : items) {
+        string n = m.get("slug").s.empty() ? m.get("id").s : m.get("slug").s, vis = m.get("visibility").s;
+        if (n.empty() || (!vis.empty() && vis != "list")) continue;
+        bool skip = false;
+        for (const char *x : {"audio", "realtime", "transcribe", "tts", "image", "search", "codex", "embedding", "deep"}) skip |= n.find(x) != string::npos;
+        if (skip) continue;
+        if (first.empty()) first = n;
+        if (light.empty() && (n.find("mini") != string::npos || n.find("nano") != string::npos)) light = n;
+    }
+    return light.empty() ? first : light;
+}
+static string gptText(const string &text, Result &r) {
+    Http res; string code;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        wstring err; string token = chatgptToken(err, attempt > 0 && res.status == 401);
+        if (token.empty()) { r.err = err; r.errSub = L"앱 창에서 로그인 버튼을 눌러 주세요"; return ""; }
+        if (gptModel.empty()) gptModel = U(cfg.chatgptModel);
+        if (gptModel.empty()) { gptModel = gptPickModel(token); if (!gptModel.empty()) logFile(L"ChatGPT 모델: " + W(gptModel)); }
+        if (gptModel.empty()) { r.err = L"ChatGPT에 연결하지 못했습니다"; r.errSub = L"쓸 수 있는 모델을 찾지 못했습니다"; return ""; }
+        string body = "{\"model\":" + jstr(gptModel) + ",\"instructions\":" + jstr(GPT_SYS) + ",\"input\":[{\"role\":\"user\",\"content\":" + jstr(text) + "}]," +
+            (gptReason ? "\"reasoning\":{\"effort\":\"low\"}," : "") + "\"store\":false,\"stream\":true}";
+        res = http(L"POST", cfg.openaiUrl + L"/v1/responses", body, (L"Content-Type: application/json\r\nAuthorization: Bearer " + W(token) + L"\r\n").c_str(), 20000);
+        string out; code.clear();
+        if (res.status == 200) {   // 이 방식은 스트림으로만 응답한다
+            for (size_t pos = 0; pos < res.body.size();) {
+                size_t e = res.body.find('\n', pos); if (e == string::npos) e = res.body.size();
+                string line = res.body.substr(pos, e - pos); pos = e + 1;
+                if (line.rfind("data:", 0) != 0) continue;
+                string d = trim(line.substr(5)); if (d.empty() || d[0] != '{') continue;
+                Json j(d); Json::V v = j.val(); const string &t = v.get("type").s;
+                if (t == "response.output_text.delta") out += v.get("delta").s;
+                else if (t == "response.output_text.done" && out.empty()) out = v.get("text").s;
+                else if (t == "response.failed") { code = v.get("response").get("error").get("code").s; if (code.empty()) code = "failed"; }
+                else if (t == "error") { code = v.get("code").s.empty() ? v.get("error").get("code").s : v.get("code").s; if (code.empty()) code = "error"; }
+            }
+            out = trim(out);
+            if (code.empty() && !out.empty()) return out;
+            if (code.empty()) code = "empty";
+        } else { Json j(res.body); Json::V v = j.val(); code = v.get("error").get("code").s; }
+        logFile(L"ChatGPT 응답 " + std::to_wstring(res.status) + L" 오류 " + std::to_wstring(res.error) + L" " + W(code) + L" 모델 " + W(gptModel) + L": " + W(res.body.substr(0, 300)));
+        if (res.status == 400 && gptReason) { gptReason = false; continue; }
+        if (res.status == 401 && attempt == 0) continue;   // 토큰을 새로 받아 한 번 더
+        if ((res.status == 0 || res.status >= 500) && attempt == 0) continue;
+        break;
+    }
+    if (code.find("not_eligible") != string::npos) { r.err = L"지금 요금제로는 쓸 수 없습니다"; r.errSub = L"ChatGPT Plus나 Pro 요금제에서만 됩니다"; }
+    else if (res.status == 429 || code.find("usage_limit") != string::npos) { r.err = L"ChatGPT 사용량 한도에 걸렸습니다"; r.errSub = L"ChatGPT 설정의 사용량을 확인해 주세요"; }
+    else if (res.status == 0) { r.err = L"ChatGPT에 연결하지 못했습니다"; r.errSub = L"인터넷 연결을 확인해 주세요"; }
+    else if (res.status == 401) { r.err = L"ChatGPT에 다시 로그인해 주세요"; r.errSub = L"앱 창에서 로그인 버튼을 눌러 주세요"; }
+    else { r.err = L"ChatGPT 오류 " + std::to_wstring(res.status); r.errSub = code.empty() ? L"잠시 뒤 다시 시도해 주세요" : W(code); }
+    return "";
+}
 static bool hasSpeech(const vector<float> &pcm) {   // 말소리가 없으면 인식을 건너뛴다
     if (!vctx) return true;
     auto *seg = whisper_vad_segments_from_samples(vctx, whisper_vad_default_params(), pcm.data(), (int)pcm.size());
@@ -598,9 +828,16 @@ static Result understand(const vector<float> &pcm, const std::function<void(cons
     Result r;
     if (!hasSpeech(pcm)) { r.err = L"알아듣지 못했습니다"; r.errSub = L"다시 말씀해 주세요"; return r; }
     if (isGemini()) return gemini(pcm);
-    r.h = recognize(pcm);
+    if (!cfg.fakeHeard.empty()) { r.h.text = U(cfg.fakeHeard); r.h.lang = hasHangul(r.h.text) ? "ko" : "en"; }   // 자동 테스트용
+    else r.h = recognize(pcm);
     if (r.h.text.empty()) { r.err = L"알아듣지 못했습니다"; r.errSub = L"다시 말씀해 주세요"; return r; }
     r.msg = r.h.text;
+    if (isChatgpt()) {
+        if (onHeard) onHeard(W(r.h.text));
+        r.msg = gptText(r.h.text, r);
+        if (r.err.empty() && hasHangul(r.msg)) { r.msg.clear(); r.err = L"번역하지 못해 보내지 않았습니다"; r.errSub = W(r.h.text); }
+        return r;
+    }
     if (r.h.lang == "ko" || hasHangul(r.msg)) {
         if (onHeard) onHeard(W(r.h.text));
         r.msg = translate(r.h.text);
@@ -757,7 +994,9 @@ struct Speaker {   // Windows 음성. 작업 스레드에서만 쓴다. 안내�
 static const wchar_t *spokenError(const wstring &err) {
     if (err.find(L"알아듣지") != wstring::npos) return L"알아듣지 못했습니다. 다시 말해 주세요.";
     if (err.find(L"번역") != wstring::npos) return L"번역하지 못해서 보내지 않았습니다.";
-    if (err.find(L"한도") != wstring::npos) return L"제미나이 사용량 한도에 걸렸습니다.";
+    if (err.find(L"한도") != wstring::npos) return L"사용량 한도에 걸렸습니다.";
+    if (err.find(L"로그인") != wstring::npos) return L"챗지피티 로그인을 확인해 주세요.";
+    if (err.find(L"요금제") != wstring::npos) return L"지금 요금제로는 쓸 수 없습니다.";
     if (err.find(L"연결") != wstring::npos) return L"인터넷 연결을 확인해 주세요.";
     if (err.find(L"키") != wstring::npos) return L"제미나이 키를 확인해 주세요.";
     return L"오류가 나서 보내지 않았습니다.";
@@ -774,7 +1013,7 @@ static void overlay(Look k, const wstring &title, const wstring &body = L"", con
 
 // ------------------------------------------------------------------ 버튼 사건과 작업 스레드
 struct Ev { bool down; ULONGLONG t; };
-static std::mutex evMutex; static std::deque<Ev> evs; static HANDLE evSignal, evReload;
+static std::mutex evMutex; static std::deque<Ev> evs;
 static void pushButton(bool down) {
     { std::lock_guard<std::mutex> l(evMutex); evs.push_back({down, GetTickCount64()}); }
     SetEvent(evSignal);
@@ -960,6 +1199,8 @@ static void prepareModel() {
         else { uiStatus(L"제미나이에 연결하지 못했습니다. 말하면 다시 시도합니다."); uiLog(L"제미나이 연결 실패 (" + std::to_wstring(st) + L"). 인터넷 연결을 확인해 주세요."); }
         return;
     }
+    if (isChatgpt() && !loggedIn()) { uiStatus(L"ChatGPT 로그인 버튼을 눌러 주세요"); return; }
+    if (!cfg.fakeHeard.empty()) { engineReady = true; uiStatus(L"준비 완료"); return; }
     const ModelInfo &m = currentModel();
     if (GetFileAttributesW((DIR + L"models\\" + m.file).c_str()) == INVALID_FILE_ATTRIBUTES) {
         uiStatus(L"음성 인식 모델을 내려받는 중 (처음 한 번만)");
@@ -1119,7 +1360,7 @@ static void pollKeys() {
 }
 
 // ------------------------------------------------------------------ 창
-static HWND hBtnText, hMic, hWait, hSpeak, hOv, hTest, hVol, hModel, hProg, hLog, hKey, hOut, hUpdate, hVolText;
+static HWND hBtnText, hMic, hWait, hSpeak, hOv, hTest, hVol, hModel, hProg, hLog, hKey, hOut, hUpdate, hVolText, hKeyLabel, hKeySave, hKeyOpen;
 static HFONT font, fontBold, fontTitle; static int dpi = 96;
 static HICON iconBig; static wstring statusText = L"시작하는 중"; static int gameUp = -1;
 static const COLORREF C_BG = RGB(13, 12, 32), C_PANEL = RGB(22, 21, 48), C_LINE = RGB(46, 44, 86), C_TEXT = RGB(232, 236, 244),
@@ -1155,9 +1396,15 @@ static void showButton() {
     SetWindowTextW(hBtnText, capturing ? L"원하는 버튼이나 키를 누르세요 (반응이 없으면 한 번 더, Esc 취소)" : buttonName().c_str());
     SetWindowTextW(GetDlgItem(hMain, ID_CAPTURE), capturing ? L"취소" : L"버튼 변경");
 }
-static void showKeyHint() {
-    SetWindowTextW(hKey, L"");
-    SendMessageW(hKey, EM_SETCUEBANNER, TRUE, (LPARAM)(getKey().empty() ? L"키를 붙여 넣고 저장을 누르세요" : L"저장되어 있습니다 (바꾸려면 새 키 입력)"));
+static void showKeyHint() {   // 고른 방식에 맞게 키 줄을 바꾼다
+    bool gem = isGemini(), gpt = isChatgpt(), have = gem ? !getKey().empty() : gpt && loggedIn();
+    SetWindowTextW(hKeyLabel, gem ? L"제미나이 키" : gpt ? L"ChatGPT" : L"키");
+    SetWindowTextW(hKey, L""); EnableWindow(hKey, gem);
+    SendMessageW(hKey, EM_SETCUEBANNER, TRUE, (LPARAM)(gem ? (have ? L"저장되어 있습니다 (바꾸려면 새 키 입력)" : L"키를 붙여 넣고 저장을 누르세요")
+        : gpt ? (loggingIn ? L"브라우저에서 로그인을 마쳐 주세요" : have ? L"로그인되어 있습니다" : L"로그인을 눌러 주세요 (Plus, Pro)") : L"키가 필요 없습니다"));
+    SetWindowTextW(hKeySave, gpt ? L"로그인" : L"저장"); EnableWindow(hKeySave, gem || (gpt && !loggingIn));
+    SetWindowTextW(hKeyOpen, gpt ? L"로그아웃" : L"키 만드는 곳"); EnableWindow(hKeyOpen, gem || (gpt && have));
+    for (HWND c : {hKey, hKeySave, hKeyOpen}) InvalidateRect(c, nullptr, TRUE);
 }
 static const RECT HEADER_L = {0, 0, 560, 96};
 static void repaintHeader() { RECT r{0, 0, S(HEADER_L.right), S(HEADER_L.bottom)}; InvalidateRect(hMain, &r, FALSE); }
@@ -1176,12 +1423,12 @@ static void buildUi() {
     ctl(L"STATIC", L"소리 출력", 0, 24, 200, 94, 20);
     hOut = ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 124, 196, 312, 300, ID_OUT);
     ctl(L"BUTTON", L"소리 시험", BS_OWNERDRAW | WS_TABSTOP, 446, 194, 94, 30, ID_SOUND_TEST);
-    ctl(L"STATIC", L"인식 방식", 0, 24, 236, 94, 20);
+    ctl(L"STATIC", L"사용할 AI", 0, 24, 236, 94, 20);
     hModel = ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 124, 232, 416, 200, ID_MODEL);
-    ctl(L"STATIC", L"제미나이 키", 0, 24, 273, 94, 20);
+    hKeyLabel = ctl(L"STATIC", L"제미나이 키", 0, 24, 273, 94, 20);
     hKey = ctl(L"EDIT", L"", ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, 132, 273, 212, 20);
-    ctl(L"BUTTON", L"저장", BS_OWNERDRAW | WS_TABSTOP, 358, 268, 62, 30, ID_KEY_SAVE);
-    ctl(L"BUTTON", L"키 만드는 곳", BS_OWNERDRAW | WS_TABSTOP, 426, 268, 114, 30, ID_KEY_OPEN);
+    hKeySave = ctl(L"BUTTON", L"저장", BS_OWNERDRAW | WS_TABSTOP, 358, 268, 62, 30, ID_KEY_SAVE);
+    hKeyOpen = ctl(L"BUTTON", L"키 만드는 곳", BS_OWNERDRAW | WS_TABSTOP, 426, 268, 114, 30, ID_KEY_OPEN);
     ctl(L"STATIC", L"확인 대기", 0, 24, 312, 94, 20);
     hWait = ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 124, 308, 90, 200, ID_WAIT);
     hVolText = ctl(L"STATIC", (L"소리 " + std::to_wstring(cfg.volume) + L"%").c_str(), 0, 240, 312, 72, 20);
@@ -1209,10 +1456,11 @@ static void buildUi() {
         int k = (int)SendMessageW(hOut, CB_ADDSTRING, 0, (LPARAM)c.szPname); if (cfg.out == c.szPname) sel = k;
     }
     SendMessageW(hOut, CB_SETCURSEL, sel, 0);
-    SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)L"제미나이 (권장, 인터넷 필요)");
-    SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)L"이 PC에서 인식: 정확하게 (처음에 547MB 내려받음)");
-    SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)L"이 PC에서 인식: 가볍게 (처음에 466MB 내려받음)");
-    SendMessageW(hModel, CB_SETCURSEL, cfg.model == L"small" ? 2 : cfg.model == L"turbo" ? 1 : 0, 0);
+    SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)L"제미나이 (권장, 음성을 직접 들어서 가장 빠름)");
+    SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)L"GPT: ChatGPT 구독 로그인 (PC에서 인식, 처음에 547MB 받음)");
+    SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)L"AI 없이 이 PC에서: 정확하게 (처음에 547MB 내려받음)");
+    SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)L"AI 없이 이 PC에서: 가볍게 (처음에 466MB 내려받음)");
+    SendMessageW(hModel, CB_SETCURSEL, cfg.model == L"small" ? 3 : cfg.model == L"turbo" ? 2 : cfg.model == L"chatgpt" ? 1 : 0, 0);
     int waits[] = {5, 8, 12, 20}; sel = 1;
     for (int i = 0; i < 4; i++) { SendMessageW(hWait, CB_ADDSTRING, 0, (LPARAM)(std::to_wstring(waits[i]) + L"초").c_str()); if (waits[i] == cfg.wait) sel = i; }
     SendMessageW(hWait, CB_SETCURSEL, sel, 0);
@@ -1285,7 +1533,7 @@ static void drawItem(DRAWITEMSTRUCT *d) {
     if (d->itemState & ODS_DISABLED) primary = false;
     COLORREF fill = primary ? (down ? RGB(150, 240, 255) : C_ACCENT) : (down ? C_LINE : C_PANEL);
     roundBox(dc, r, S(10), fill, primary ? fill : focus ? C_MUTED : C_LINE);
-    SelectObject(dc, fontBold); SetTextColor(dc, primary ? C_BG : C_TEXT);
+    SelectObject(dc, fontBold); SetTextColor(dc, primary ? C_BG : (d->itemState & ODS_DISABLED) ? C_MUTED : C_TEXT);
     DrawTextW(dc, text, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
 }
 static LRESULT drawSlider(NMCUSTOMDRAW *n) {
@@ -1373,11 +1621,15 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         } else if (id == ID_CAPTURE && ev == BN_CLICKED) {
             if (capturing) finishCapture(nullptr);
             else { capturing = true; baseline.clear(); for (int i = 0; i < 256; i++) keyBase[i] = (GetAsyncKeyState(i) & 0x8000) != 0; setPads(true); showButton(); SetFocus(h); }
-        } else if (id == ID_KEY_OPEN && ev == BN_CLICKED) ShellExecuteW(h, L"open", L"https://aistudio.google.com/apikey", nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (id == ID_KEY_OPEN && ev == BN_CLICKED) {
+            if (isChatgpt()) { logout(); uiLog(L"ChatGPT에서 로그아웃했습니다."); showKeyHint(); SetEvent(evReload); }
+            else ShellExecuteW(h, L"open", L"https://aistudio.google.com/apikey", nullptr, nullptr, SW_SHOWNORMAL);
+        }
         else if (id == ID_KEY_SAVE && ev == BN_CLICKED) {
+            if (isChatgpt()) { if (!loggingIn.exchange(true)) { std::thread(loginThread).detach(); showKeyHint(); } return 0; }
             wchar_t b[512] = L""; GetWindowTextW(hKey, b, 512); string k = trim(U(b));
             if (k.empty()) { MessageBoxW(h, L"키를 붙여 넣은 다음 저장을 눌러 주세요.", APP_NAME, MB_ICONINFORMATION); return 0; }
-            if (!saveKey(k)) { MessageBoxW(h, L"키를 저장하지 못했습니다.", APP_NAME, MB_ICONERROR); return 0; }
+            if (!saveSecret(L"gemini_key", k)) { MessageBoxW(h, L"키를 저장하지 못했습니다.", APP_NAME, MB_ICONERROR); return 0; }
             { std::lock_guard<std::mutex> g(cfg.m); cfg.key = k; }
             showKeyHint(); SetEvent(evReload);
         }
@@ -1390,10 +1642,10 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         else if (id == ID_WAIT && ev == CBN_SELCHANGE) { cfg.wait = _wtoi(comboText(hWait).c_str()); iniSet(L"wait", std::to_wstring(cfg.wait)); }
         else if (id == ID_MODEL && ev == CBN_SELCHANGE) {
-            const wchar_t *keys[] = {L"gemini", L"turbo", L"small"};
-            wstring k = keys[std::max(0, std::min(2, (int)SendMessageW(hModel, CB_GETCURSEL, 0, 0)))];
+            const wchar_t *keys[] = {L"gemini", L"chatgpt", L"turbo", L"small"};
+            wstring k = keys[std::max(0, std::min(3, (int)SendMessageW(hModel, CB_GETCURSEL, 0, 0)))];
             { std::lock_guard<std::mutex> g(cfg.m); if (cfg.model == k) return 0; cfg.model = k; }
-            iniSet(L"model", k); SetEvent(evReload);
+            iniSet(L"model", k); showKeyHint(); SetEvent(evReload);
         }
         return 0; }
     case WM_HSCROLL: cfg.volume = (int)SendMessageW(hVol, TBM_GETPOS, 0, 0); InvalidateRect(hVol, nullptr, FALSE); SetWindowTextW(hVolText, (L"소리 " + std::to_wstring(cfg.volume) + L"%").c_str()); if (LOWORD(w) == TB_ENDTRACK) { iniSet(L"volume", std::to_wstring(cfg.volume)); beep({659}); } return 0;
@@ -1410,6 +1662,7 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int n = GetWindowTextLengthW(hLog); SendMessageW(hLog, EM_SETSEL, n, n);
         SendMessageW(hLog, EM_REPLACESEL, FALSE, (LPARAM)(b + *p + L"\r\n").c_str()); delete p; return 0; }
     case WM_APP_OVERLAY: showOverlay((OverlayText *)l); return 0;
+    case WM_APP_LOGIN: showKeyHint(); return 0;
     case WM_APP_PROGRESS:
         if ((int)w < 0) ShowWindow(hProg, SW_HIDE);
         else { ShowWindow(hProg, SW_SHOWNA); SendMessageW(hProg, PBM_SETPOS, w, 0); statusText = L"음성 인식 모델을 내려받는 중 " + std::to_wstring((int)w) + L"% (처음 한 번만)"; repaintHeader(); }
@@ -1474,7 +1727,7 @@ static int selfTest(int argc, wchar_t **argv) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     if (!IsProcessorFeaturePresent(40 /* PF_AVX2_INSTRUCTIONS_AVAILABLE */)) { MessageBoxW(nullptr, L"이 PC의 CPU는 AVX2를 지원하지 않아 음성 인식을 실행할 수 없습니다.", APP_NAME, MB_ICONERROR); return 1; }
-    loadConfig();
+    loadConfig(); loadLogin();
     int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argc > 1 && !wcscmp(argv[1], L"--selftest")) return selfTest(argc, argv);
     HANDLE single = nullptr;

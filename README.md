@@ -34,3 +34,11 @@ Linux에서 mingw-w64로 빌드합니다. whisper.cpp v1.9.6에 `src/patches/whi
 
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT)
 - [Silero VAD](https://github.com/snakers4/silero-vad) 모델 (MIT)
+
+## GPT로 쓰기 (ChatGPT 구독 로그인)
+
+"사용할 AI"에서 **GPT: ChatGPT 구독 로그인**을 고르고 **로그인**을 누르면 브라우저에서 ChatGPT 계정으로 로그인합니다. API 키는 필요 없습니다.
+
+- ChatGPT Plus나 Pro 요금제에서만 됩니다. 사용량은 구독 한도에서 차감됩니다.
+- 이 방식은 음성을 받지 않습니다. 그래서 말은 PC에서 글로 바꾸고(처음에 인식 모델 547MB를 한 번 내려받음), GPT는 채팅 문장으로 다듬고 번역하는 일만 합니다. 제미나이보다 조금 느릴 수 있습니다.
+- 로그인 정보는 Windows 계정으로 암호화해서 `settings.ini`에만 저장합니다. **로그아웃**을 누르면 지워집니다.
