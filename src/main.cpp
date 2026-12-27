@@ -42,7 +42,7 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.2.0"
+#define APP_VERSION L"1.2.1"
 #define IDR_VAD 101
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED };
 enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE };
@@ -614,14 +614,19 @@ static void beep(std::initializer_list<int> tones) {
         waveOutReset(w); waveOutUnprepareHeader(w, &h, sizeof h); waveOutClose(w);
     }).detach();
 }
-struct Speaker {   // Windows 음성. 작업 스레드에서만 쓴다
+static wstring xmlText(const wstring &t) {
+    wstring o;
+    for (wchar_t c : t) { if (c == L'&') o += L"&amp;"; else if (c == L'<') o += L"&lt;"; else if (c == L'>') o += L"&gt;"; else if (c == L'"') o += L"&quot;"; else if (c == L'\'') o += L"&apos;"; else o += c; }
+    return o;
+}
+struct Speaker {   // Windows 음성. 작업 스레드에서만 쓴다. 안내는 한국어 음성, 보낼 문장은 영어 음성으로 읽는다
     ISpVoice *v = nullptr; UINT dev = (UINT)-2;
     bool init() {
         if (FAILED(CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_ALL, IID_ISpVoice, (void **)&v))) { v = nullptr; return false; }
-        v->SetRate(2);
+        v->SetRate(1);
         return true;
     }
-    bool pick(const wchar_t *attr) {
+    bool pick(const wchar_t *attr) {   // 점검에서만 쓴다
         ISpObjectTokenCategory *c = nullptr; IEnumSpObjectTokens *e = nullptr; ISpObjectToken *t = nullptr; bool ok = false;
         if (SUCCEEDED(CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr, CLSCTX_ALL, IID_ISpObjectTokenCategory, (void **)&c)) &&
             SUCCEEDED(c->SetId(SPCAT_VOICES, FALSE)) && SUCCEEDED(c->EnumTokens(attr, nullptr, &e)) && e && e->Next(1, &t, nullptr) == S_OK) {
@@ -638,21 +643,26 @@ struct Speaker {   // Windows 음성. 작업 스레드에서만 쓴다
         else v->SetOutput(nullptr, TRUE);
         if (a) a->Release();
     }
-    void say(const wstring &t) {
+    void say(const wstring &ko, const wstring &en = L"") {
         if (!v) return;
         route(); v->SetVolume((USHORT)cfg.volume);
-        if (FAILED(v->Speak(t.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML, nullptr))) logFile(L"음성으로 읽지 못했습니다.");
+        wstring x;
+        if (!ko.empty()) x += L"<voice required=\"Language=412\">" + xmlText(ko) + L"</voice>";
+        if (!en.empty()) x += L"<voice required=\"Language=409\">" + xmlText(en) + L"</voice>";
+        HRESULT hr = v->Speak(x.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_XML, nullptr);
+        if (FAILED(hr)) hr = v->Speak((ko + L" " + en).c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML, nullptr);
+        if (FAILED(hr)) { wchar_t b[32]; swprintf(b, 32, L"0x%08lX", (unsigned long)hr); uiLog(wstring(L"음성으로 읽지 못했습니다 (") + b + L")."); }
     }
     void stop() { if (v) v->Speak(L"", SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr); }
-    bool done() { return !v || v->WaitUntilDone(0) == S_OK; }
+    bool done() { if (!v) return true; SPVOICESTATUS st{}; return FAILED(v->GetStatus(&st, nullptr)) || st.dwRunningState == SPRS_DONE; }
 };
 static const wchar_t *spokenError(const wstring &err) {
-    if (err.find(L"알아듣지") != wstring::npos) return L"Not recognized. Try again.";
-    if (err.find(L"번역") != wstring::npos) return L"Translation failed. Not sent.";
-    if (err.find(L"한도") != wstring::npos) return L"Gemini limit reached.";
-    if (err.find(L"연결") != wstring::npos) return L"No connection.";
-    if (err.find(L"키") != wstring::npos) return L"Check the Gemini key.";
-    return L"Error. Not sent.";
+    if (err.find(L"알아듣지") != wstring::npos) return L"알아듣지 못했습니다. 다시 말해 주세요.";
+    if (err.find(L"번역") != wstring::npos) return L"번역하지 못해서 보내지 않았습니다.";
+    if (err.find(L"한도") != wstring::npos) return L"제미나이 사용량 한도에 걸렸습니다.";
+    if (err.find(L"연결") != wstring::npos) return L"인터넷 연결을 확인해 주세요.";
+    if (err.find(L"키") != wstring::npos) return L"제미나이 키를 확인해 주세요.";
+    return L"오류가 나서 보내지 않았습니다.";
 }
 
 // ------------------------------------------------------------------ 화면 위 안내창
@@ -760,7 +770,7 @@ static void oneMessage(Speaker &sp, const Ev &start) {
     overlay(L_REC, L"듣고 있습니다", L"말씀하세요", L"누르고 있었다면 떼고, 짧게 눌렀다면 다시 누르면 끝납니다");
     uiStatus(L"듣고 있습니다");
     vector<float> pcm;
-    if (!record(pcm, start)) { overlay(L_BAD, L"마이크를 열 수 없습니다", L"앱 창에서 마이크를 확인해 주세요", L"", 4000); uiStatus(L"마이크를 열 수 없습니다"); beep({262, 220}); if (cfg.speak) sp.say(L"Microphone error."); return; }
+    if (!record(pcm, start)) { overlay(L_BAD, L"마이크를 열 수 없습니다", L"앱 창에서 마이크를 확인해 주세요", L"", 4000); uiStatus(L"마이크를 열 수 없습니다"); beep({262, 220}); if (cfg.speak) sp.say(L"마이크를 열 수 없습니다."); return; }
     if (pcm.size() < RATE * 0.3) { overlay(L_BAD, L"너무 짧습니다", L"", L"", 1500); return; }
     bool gem = isGemini();
     overlay(L_BUSY, gem ? L"제미나이가 듣는 중" : L"인식하는 중"); uiStatus(gem ? L"제미나이가 듣는 중" : L"인식하는 중");
@@ -778,13 +788,13 @@ static void oneMessage(Speaker &sp, const Ev &start) {
     overlay(L_ASK, L"이렇게 보낼까요?", W(msg), L"짧게 누르면 전송, 길게 누르거나 기다리면 취소" + wstring(msg != h.text ? L"\n" + W(h.text) : L""));
     uiStatus(L"전송 확인을 기다리는 중");
     beep({784, 988});   // 인식 성공: 높은 두 음. 이어서 보낼 문장을 읽어 준다
-    if (cfg.speak) { Sleep(230); sp.say(W(msg)); }
+    if (cfg.speak) { Sleep(230); sp.say(L"보낼 문장.", W(msg)); }
     bool yes = confirmSend(sp);
     sp.stop();
-    if (!yes) { overlay(L_BAD, L"보내지 않았습니다", L"", L"", 1500); uiLog(L"취소: " + W(msg)); beep({392, 330}); if (cfg.speak) sp.say(L"Cancelled."); return; }
-    if (cfg.test) { overlay(L_OK, L"시험 모드라 보내지 않았습니다", W(msg), L"", 2500); uiLog(L"시험 모드: " + W(msg)); beep({659}); if (cfg.speak) sp.say(L"Test mode. Not sent."); return; }
-    if (sendChat(msg)) { overlay(L_OK, L"전송했습니다", W(msg), L"", 2000); uiLog(L"전송: " + W(msg)); beep({659, 784, 1047}); if (cfg.speak) { Sleep(330); sp.say(L"Sent."); } }
-    else { overlay(L_BAD, L"전송하지 못했습니다", L"게임이 실행 중인지 확인해 주세요", L"", 4000); uiLog(L"게임이 응답하지 않아 전송하지 못했습니다: " + W(msg)); beep({262, 220}); if (cfg.speak) sp.say(L"Send failed. The game is not answering."); }
+    if (!yes) { overlay(L_BAD, L"보내지 않았습니다", L"", L"", 1500); uiLog(L"취소: " + W(msg)); beep({392, 330}); if (cfg.speak) sp.say(L"취소했습니다."); return; }
+    if (cfg.test) { overlay(L_OK, L"시험 모드라 보내지 않았습니다", W(msg), L"", 2500); uiLog(L"시험 모드: " + W(msg)); beep({659}); if (cfg.speak) sp.say(L"시험 모드라서 보내지 않았습니다."); return; }
+    if (sendChat(msg)) { overlay(L_OK, L"전송했습니다", W(msg), L"", 2000); uiLog(L"전송: " + W(msg)); beep({659, 784, 1047}); if (cfg.speak) { Sleep(330); sp.say(L"보냈습니다."); } }
+    else { overlay(L_BAD, L"전송하지 못했습니다", L"게임이 실행 중인지 확인해 주세요", L"", 4000); uiLog(L"게임이 응답하지 않아 전송하지 못했습니다: " + W(msg)); beep({262, 220}); if (cfg.speak) sp.say(L"게임이 응답하지 않아 보내지 못했습니다."); }
 }
 static bool engineReady;
 static void prepareModel() {
@@ -818,15 +828,14 @@ static void prepareModel() {
 static bool ready() { return engineReady; }
 static std::atomic<bool> wantSoundTest{false};
 static void worker() {
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);   // 이 스레드는 메시지를 돌리지 않으므로 MTA로 둔다. 그래야 음성이 끊기지 않는다
     Speaker sp;
     if (!sp.init()) uiLog(L"Windows 음성을 쓸 수 없어 신호음으로만 알려 드립니다.");
-    else if (!sp.pick(L"Language=409")) logFile(L"영어 음성이 없어 기본 음성으로 읽습니다.");
     prepareModel();
     clearButtons();
     while (!quitting) {
         if (WaitForSingleObject(evReload, 0) == WAIT_OBJECT_0) { prepareModel(); clearButtons(); }
-        if (wantSoundTest.exchange(false)) { beep({784, 988}); Sleep(260); sp.say(L"Sound check. Your message will be read like this."); }
+        if (wantSoundTest.exchange(false)) { beep({784, 988}); Sleep(260); sp.say(L"소리 시험입니다. 보낼 문장은 이렇게 읽어 드립니다.", L"Sorry for the contact."); }
         Ev e;
         if (!popButton(e, 200) || !e.down) continue;
         if (!ready()) { beep({262, 220}); overlay(L_BAD, L"아직 쓸 수 없습니다", L"앱 창의 안내를 확인해 주세요", L"", 2500); continue; }
@@ -1029,7 +1038,7 @@ static void buildUi() {
     hWait = ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 124, 308, 90, 200, ID_WAIT);
     ctl(L"STATIC", L"소리 크기", 0, 240, 312, 66, 20);
     hVol = ctl(TRACKBAR_CLASSW, L"", TBS_NOTICKS | TBS_FIXEDLENGTH | WS_TABSTOP, 304, 306, 240, 28, ID_VOLUME);
-    hSpeak = ctl(L"BUTTON", L"보낼 영어 문장을 소리로 읽어 주기", BS_OWNERDRAW | WS_TABSTOP, 24, 350, 256, 24, ID_SPEAK);
+    hSpeak = ctl(L"BUTTON", L"보낼 문장과 결과를 소리로 읽어 주기", BS_OWNERDRAW | WS_TABSTOP, 24, 350, 256, 24, ID_SPEAK);
     hOv = ctl(L"BUTTON", L"게임 화면 위에 안내 표시", BS_OWNERDRAW | WS_TABSTOP, 290, 350, 250, 24, ID_OVERLAY);
     hTest = ctl(L"BUTTON", L"시험 모드 (채팅을 실제로 보내지 않음)", BS_OWNERDRAW | WS_TABSTOP, 24, 380, 320, 24, ID_TEST);
     hLog = ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 32, 426, 504, 148);
