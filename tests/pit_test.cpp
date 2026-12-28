@@ -30,6 +30,14 @@ int main(int argc, char **argv) {
         {"new tyres, wet", true, 0, 0, 1, 15, 3, -1},
         {"full fuel and keep the tires", true, 2, 0, 0, 15, -1, -1},
         {"front tires only, medium", true, 0, 0, 1, 3, 1, -1},
+        {"좌측 앞타이어 미디엄 100%로 교체", true, 0, 0, 1, 1, 1, -1},
+        {"좌측 앞타이어 미디엄 100%로 교체", false, 0, 0, 1, 1, 1, -1},
+        {"새 타이어", false, 0, 0, 1, 15, -1, -1},
+        {"새 타이어로 교체", true, 0, 0, 1, 15, -1, -1},
+        {"기름 60 넣고 앞타이어 미디엄 100%로 교체", true, 1, 60, 1, 3, 1, -1},
+        {"타이어 4개 100% 새걸로 갈고 연료 80%", false, 1, 80, 1, 15, -1, -1},
+        {"change tires and 50 percent fuel", true, 1, 50, 1, 15, -1, -1},
+        {"new tires 100% and fuel 45", false, 1, 45, 1, 15, -1, -1},
         // 채팅으로 남아야 하는 말
         {"접촉해서 미안합니다", true, 0, 0, -1, 15, -1, -1},
         {"다음 바퀴에 피트 들어갑니다", true, 0, 0, -1, 15, -1, -1},
@@ -73,6 +81,14 @@ int main(int argc, char **argv) {
     run("앞 타이어만 하드로 교체", "앞 타이어 New Hard (나머지 그대로)", "앞 타이어 교체, 하드");
     run("타이어 그대로 두고 수리", "타이어 그대로  ·  수리 Repair All", "타이어 교체 안 함. 수리 함");
     { pit::Plan e = pit::plan(menu, pit::parse("기름 3랩", false)); check(!e.err.empty(), "laps rejected"); }
+    run("좌측 앞타이어 미디엄 100%로 교체", "앞 왼쪽 타이어 New Medium (나머지 그대로)", "앞 왼쪽 타이어 교체, 미디엄, 새것");
+    {   // 쓰던 타이어가 골라져 있어도 "새 타이어"라고 하면 같은 종류의 새것으로 바꾼다
+        Json::V used = menu; for (int i = 4; i <= 7; i++) used.a[i].find("currentSetting")->s = "5";
+        pit::Plan n = pit::plan(used, pit::parse("새 타이어", false)); bool ok = n.err.empty() && n.set.size() == 4; for (auto &x : n.set) ok = ok && x.second == 2;
+        check(ok, "new tyres replace a selected used set: " + n.show);
+        pit::Plan k = pit::plan(used, pit::parse("타이어 교체", false)); ok = k.err.empty(); for (auto &x : k.set) ok = ok && x.second == 5;
+        check(ok, "plain change keeps the selected set: " + k.show);
+    }
     // 반영한 메뉴: 고른 줄만 바뀌어야 한다
     std::string sent = pit::body(menu, p); Json::V after; check(pit::readMenu(sent, after), "sent menu readable");
     check(pit::changes(menu, p), "changes");
