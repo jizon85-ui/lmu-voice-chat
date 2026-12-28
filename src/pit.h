@@ -201,7 +201,7 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
     }
 
     // 수리
-    if (said[2]) a.repair = neg[2] ? 0 : has(s, {"차체", "바디", "외관", "보디", "body"}) && !has(s, {"모두", "전부", "전체", "all", "everything"}) ? 2 : 1;
+    if (said[2]) a.repair = neg[2] ? 0 : has(s, {"차체", "차채", "자체", "차대", "섀시", "샤시", "샤스", "새시", "쉐시", "바디", "외관", "보디", "body", "chassis"}) && !has(s, {"모두", "전부", "전체", "all", "everything"}) ? 2 : 1;
     // 브레이크 교체
     if (said[3]) { if (neg[3]) a.brakes = 0; else if (!strict || has(after[3], CHANGE) || has(s, {"new brake", "change brake", "replace brake", "swap brake"})) a.brakes = 1; }
     // 윙, 그릴, 타이어 압력, 브레이크 덕트: 숫자나 "올려/내려"가 있어야 명령으로 본다

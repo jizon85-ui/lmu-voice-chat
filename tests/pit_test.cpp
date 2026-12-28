@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
         item("모두 수리", "대미지: 수리할 곳 없음");
         { Json::V d = ko; Json::V *st = d.a[0].find("settings"); Json::V one = st->a[0]; st->a.clear(); for (const char *x : {"수리 금지", "모두 수리", "차체 수리"}) { one.find("text")->s = x; st->a.push_back(one); }
           auto dm = [&](const char *text, const char *show) { pit::Plan q = pit::plan(d, pit::parse(text, true)); check(q.err.empty() && q.show == show, std::string("damage: ") + text + " -> " + q.show + q.err); };
-          dm("수리 금지", "대미지: 수리 금지"); dm("대미지 수리 금지", "대미지: 수리 금지"); dm("모두 수리", "대미지: 모두 수리"); dm("차체 수리", "대미지: 차체 수리"); dm("차체만 수리해", "대미지: 차체 수리"); dm("수리", "대미지: 모두 수리"); dm("수리하지 마", "대미지: 수리 금지"); }
+          dm("수리 금지", "대미지: 수리 금지"); dm("대미지 수리 금지", "대미지: 수리 금지"); dm("모두 수리", "대미지: 모두 수리"); dm("차체 수리", "대미지: 차체 수리"); dm("차체만 수리해", "대미지: 차체 수리"); dm("섀시 수리", "대미지: 차체 수리"); dm("데미지 샤스 수리", "대미지: 차체 수리"); dm("데미지 수리 모두 수리", "대미지: 모두 수리"); dm("데미지 수리 금지", "대미지: 수리 금지"); dm("수리", "대미지: 모두 수리"); dm("수리하지 마", "대미지: 수리 금지"); }
         { pit::Plan q = pit::plan(ko, pit::parse("타이어 압력 20", true)); check(q.err == "타이어 압력: 136에서 142 사이로 말해 주세요", "range: " + q.err); }
         { Json::V inv = ko; for (int i = 5; i <= 8; i++) inv.a[i].find("currentSetting")->s = "3";   // INVALID가 골라져 있어도 그것을 유지하지 않는다
           pit::Plan q = pit::plan(inv, pit::parse("타이어 교체", true)); bool ok = q.err.empty(); for (auto &x : q.set) ok = ok && x.second == 1; check(ok, "INVALID is never picked: " + q.show); }
