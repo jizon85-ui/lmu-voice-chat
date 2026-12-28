@@ -88,7 +88,9 @@ int main(int argc, char **argv) {
     run("기름 가득", "연료 100%", "연료 100 퍼센트");
     pit::Plan p = run("기름 60 넣고 타이어 4개 교체", "연료 60%  ·  타이어 4개 New Medium", "연료 60 퍼센트. 타이어 네 개 교체");
     run("앞 타이어만 하드로 교체", "앞 타이어 New Hard (나머지 그대로)", "앞 타이어 교체, 하드");
-    run("타이어 그대로 두고 수리", "타이어 그대로  ·  수리 Repair All", "타이어 교체 안 함. 수리 함");
+    run("타이어 그대로 두고 수리", "타이어 그대로  ·  대미지: Repair All", "타이어 교체 안 함. 모두 수리");
+    run("repair body", "대미지: Repair Body", "차체 수리");
+    run("no repair", "대미지: Do Not Repair", "수리 금지");
     { pit::Plan e = pit::plan(menu, pit::parse("기름 3랩", false)); check(!e.err.empty(), "laps rejected"); }
     run("좌측 앞타이어 미디엄 100%로 교체", "앞 왼쪽 타이어 New Medium (나머지 그대로)", "앞 왼쪽 타이어 교체, 미디엄, 새것");
     {   // 쓰던 타이어가 골라져 있어도 "새 타이어"라고 하면 같은 종류의 새것으로 바꾼다
@@ -170,7 +172,10 @@ int main(int argc, char **argv) {
         item("뒤 타이어 공기압 2 올려", "뒤 타이어 압력 138");
         item("전방 브레이크 덕트 30%", "앞 브레이크 덕트 30%");
         item("브레이크 덕트 열어", "브레이크 덕트 열기");
-        item("모두 수리", "수리할 곳 없음");
+        item("모두 수리", "대미지: 수리할 곳 없음");
+        { Json::V d = ko; Json::V *st = d.a[0].find("settings"); Json::V one = st->a[0]; st->a.clear(); for (const char *x : {"수리 금지", "모두 수리", "차체 수리"}) { one.find("text")->s = x; st->a.push_back(one); }
+          auto dm = [&](const char *text, const char *show) { pit::Plan q = pit::plan(d, pit::parse(text, true)); check(q.err.empty() && q.show == show, std::string("damage: ") + text + " -> " + q.show + q.err); };
+          dm("수리 금지", "대미지: 수리 금지"); dm("대미지 수리 금지", "대미지: 수리 금지"); dm("모두 수리", "대미지: 모두 수리"); dm("차체 수리", "대미지: 차체 수리"); dm("차체만 수리해", "대미지: 차체 수리"); dm("수리", "대미지: 모두 수리"); dm("수리하지 마", "대미지: 수리 금지"); }
         { pit::Plan q = pit::plan(ko, pit::parse("타이어 압력 20", true)); check(q.err == "타이어 압력: 136에서 142 사이로 말해 주세요", "range: " + q.err); }
         { Json::V inv = ko; for (int i = 5; i <= 8; i++) inv.a[i].find("currentSetting")->s = "3";   // INVALID가 골라져 있어도 그것을 유지하지 않는다
           pit::Plan q = pit::plan(inv, pit::parse("타이어 교체", true)); bool ok = q.err.empty(); for (auto &x : q.set) ok = ok && x.second == 1; check(ok, "INVALID is never picked: " + q.show); }

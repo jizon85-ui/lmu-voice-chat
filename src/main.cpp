@@ -47,7 +47,7 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.4.3"
+#define APP_VERSION L"1.4.4"
 #define IDR_VAD 101
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED, WM_APP_LOGIN };
 enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE, ID_KEEPMIC, ID_USE };
@@ -1683,7 +1683,7 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             wstring k = keys[std::max(0, std::min(2, (int)SendMessageW(hUse, CB_GETCURSEL, 0, 0)))];
             { std::lock_guard<std::mutex> g(cfg.m); if (cfg.use == k) return 0; cfg.use = k; }
             iniSet(L"use", k);
-            if (k != L"chat") uiLog(L"피트 명령 예: \"기름 8랩\", \"연료 60퍼센트\", \"기름 가득\", \"연료 넣지 마\", \"연료 비율 0.9\", \"타이어 4개 교체\", \"전방 좌측 타이어 교체\", \"타이어 하드로\", \"타이어 변경 없음\", \"타이어 압력 140\", \"후방 윙 4.8\", \"그릴 2\", \"전방 브레이크 덕트 30%\", \"브레이크 교체\", \"모두 수리\". 여러 개를 한 번에 말해도 됩니다.");
+            if (k != L"chat") uiLog(L"피트 명령 예: \"기름 8랩\", \"연료 60퍼센트\", \"기름 가득\", \"연료 넣지 마\", \"연료 비율 0.9\", \"타이어 4개 교체\", \"전방 좌측 타이어 교체\", \"타이어 하드로\", \"타이어 변경 없음\", \"타이어 압력 140\", \"후방 윙 4.8\", \"그릴 2\", \"전방 브레이크 덕트 30%\", \"브레이크 교체\", \"모두 수리\", \"차체 수리\", \"수리 금지\". 여러 개를 한 번에 말해도 됩니다.");
         }
         else if (id == ID_MODEL && ev == CBN_SELCHANGE) {
             const wchar_t *keys[] = {L"gemini", L"chatgpt", L"turbo", L"small"};
