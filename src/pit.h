@@ -9,14 +9,25 @@
 #include <cmath>
 #include <initializer_list>
 
+struct PitItem {                   // 숫자로 맞추는 항목
+    int kind = 0;                  // 4 윙, 5 그릴, 6 타이어 압력, 7 브레이크 덕트
+    int corners = 15;              // 해당하는 자리 (압력: 바퀴, 덕트와 윙: 앞뒤)
+    bool hasNum = false; double num = 0;
+    int step = 0;                  // +1 올려, -1 내려. 숫자가 같이 있으면 그만큼 올리거나 내린다
+    bool open = false;             // 덕트 열기
+};
 struct PitAsk {
-    int fuel = 0;                  // 0 말하지 않음, 1 숫자, 2 가득
-    double fuelNum = 0; char fuelUnit = 0;   // 'L' 리터, '%' 퍼센트, 'p' 랩 수(지원하지 않음), 0 단위 없음
+    int fuel = 0;                  // 0 말하지 않음, 1 숫자, 2 가득, 3 넣지 않음
+    double fuelNum = 0; char fuelUnit = 0;   // 'L' 리터, '%' 퍼센트, 'p' 랩 수, 0 단위 없음
     int tyres = -1;                // -1 말하지 않음, 0 그대로, 1 교체
     int corners = 15;              // 교체할 자리. 1 앞 왼쪽, 2 앞 오른쪽, 4 뒤 왼쪽, 8 뒤 오른쪽
     int compound = -1;             // 0 소프트, 1 미디엄, 2 하드, 3 웻
+    bool fresh = false;            // "새 타이어", "100%"처럼 새것을 분명히 말했는가
     int repair = -1;               // -1 말하지 않음, 0 안 함, 1 함
-    bool any() const { return fuel || tyres >= 0 || repair >= 0; }
+    int brakes = -1;               // 브레이크 교체. -1 말하지 않음, 0 안 함, 1 함
+    double ratio = -1;             // 연료 비율. 0보다 작으면 말하지 않음
+    std::vector<PitItem> items;
+    bool any() const { return fuel || tyres >= 0 || repair >= 0 || brakes >= 0 || ratio >= 0 || !items.empty(); }
 };
 
 namespace pit {
@@ -33,25 +44,35 @@ static inline bool has(const std::string &s, Keys keys) { for (auto *k : keys) i
 
 static const Keys FUEL = {"기름", "연료", "주유", "급유", "휘발유", "에너지", "fuel", "energy", "petrol"};
 static const Keys TYRE = {"타이어", "타이아", "tire", "tyre"};
+static const Keys BRAKE = {"브레이크", "brake"};
+static const Keys WING = {"윙", "wing"};
+static const Keys GRILLE = {"그릴", "라디에이터", "grill", "radiator"};
+static const Keys PRESS = {"압력", "공기압", "프레셔", "pressure"};
+static const Keys DUCT = {"덕트", "duct"};
+static const Keys UP = {"올려", "올리", "올림", "높여", "높이", "증가", "플러스", "up", "increase", "raise", "more", "higher"};
+static const Keys DOWN = {"내려", "내리", "내림", "낮춰", "낮추", "감소", "마이너스", "down", "decrease", "lower", "less"};
 static const Keys REPAIR = {"수리", "리페어", "고쳐", "고치", "repair", "fix"};
 // 그 낱말 뒤에 오는 부정 (한국어는 뒤에, 영어는 앞뒤에 온다)
 static const Keys NOT_AFTER = {"그대로", "유지", "안 갈", "안갈", "갈지", "교체 안", "교체안", "교체하지", "교체 하지", "바꾸지", "안 바꿔", "안바꿔", "안 바꾸", "안바꾸",
                                "말고", "빼고", "없이", "필요 없", "필요없", "놔둬", "놔두", "냅둬", "하지 마", "하지마", "안 해", "안해", "안 함", "안함", "안 넣", "안넣", "넣지",
-                               "고치지", "no change", "stay", "unchanged", "as is", "as they are", "don't change", "dont change", "not change"};
+                               "고치지", "변경 없", "변경없", "변경 안", "변경안", "변경하지", "변경 하지", "교환 안", "교환안", "교환하지", "노 체인지", "노체인지", "no change", "stay", "unchanged", "as is", "as they are", "don't change", "dont change", "not change"};
 static const Keys NOT_BEFORE = {"no ", "not ", "don't ", "dont ", "keep ", "without ", "leave ", "skip ", "same "};
-static const Keys CHANGE = {"교체", "갈", "바꿔", "바꾸", "바꿀", "새 ", "새걸", "새거", "새로", "신품", "new", "change", "swap", "fresh", "replace", "put on"};
+static const Keys CHANGE = {"교체", "변경", "교환", "체인지", "갈", "바꿔", "바꾸", "바꿀", "새 ", "새걸", "새거", "새로", "신품", "new", "change", "swap", "fresh", "replace", "put on"};
 
-struct Hit { size_t pos, len; int cat; };   // cat: 0 연료, 1 타이어, 2 수리
+struct Hit { size_t pos, len; int cat; };   // cat: 0 연료, 1 타이어, 2 수리, 3 브레이크
 
 // 숫자 하나: 값과 그 뒤의 단위
-struct Num { double v; char unit; bool count; };
-static inline char unitAt(const std::string &s, size_t p, bool &count) {
+struct Num { double v; char unit; bool count; size_t pos = 0, end = 0; int owner = -1; bool fuelNext = false; };
+static inline char unitAt(const std::string &s, size_t p, bool &count, size_t *end = nullptr) {
     while (p < s.size() && s[p] == ' ') p++;
-    auto at = [&](const char *k) { return s.compare(p, strlen(k), k) == 0; };
+    const char *hit = nullptr;
+    auto at = [&](const char *k) { if (s.compare(p, strlen(k), k) == 0) { hit = k; return true; } return false; };
+    struct Done { size_t *e; size_t &p; const char *&h; ~Done() { if (e && h) *e = p + strlen(h); } } done{end, p, hit};
     count = false;
     if (at("%") || at("퍼센트") || at("퍼") || at("프로") || at("percent")) return '%';
     if (at("리터") || at("liter") || at("litre") || ((at("l") || at("ℓ")) && (p + 1 >= s.size() || !alpha(s[p + 1])))) return 'L';
     if (at("랩") || at("바퀴") || at("lap")) return 'p';
+    hit = nullptr;
     if (at("개") || at("짝") || at("본") || at("번") || at("tire") || at("tyre") || at("new t")) count = true;
     return 0;
 }
@@ -78,7 +99,7 @@ static inline std::vector<Num> numbers(const std::string &s) {
             if (i > 0 && s[i - 1] == '#') { while (i < s.size() && isdigit((unsigned char)s[i])) i++; continue; }   // 차 번호
             size_t b = i; while (i < s.size() && (isdigit((unsigned char)s[i]) || ((s[i] == '.' || s[i] == ',') && i + 1 < s.size() && isdigit((unsigned char)s[i + 1])))) i++;
             std::string t = s.substr(b, i - b); for (char &c : t) if (c == ',') c = '.';
-            Num n; n.v = atof(t.c_str()); n.unit = unitAt(s, i, n.count); out.push_back(n);
+            Num n; n.v = atof(t.c_str()); n.pos = b; n.end = i; n.unit = unitAt(s, i, n.count, &n.end); out.push_back(n);
         } else i++;
     }
     // "오십 리터"처럼 글자로 적힌 수: 단위를 찾아 그 앞의 수사를 읽는다
@@ -88,7 +109,7 @@ static inline std::vector<Num> numbers(const std::string &s) {
             size_t b = e;
             while (b >= 3) { std::string c = s.substr(b - 3, 3); double d; if (!koNumber(c, d)) break; b -= 3; }
             double v;
-            if (b < e && koNumber(s.substr(b, e - b), v) && v > 0) { Num n; n.v = v; n.unit = std::string(u) == "리터" ? 'L' : '%'; n.count = false; out.push_back(n); }
+            if (b < e && koNumber(s.substr(b, e - b), v) && v > 0) { Num n; n.v = v; n.unit = std::string(u) == "리터" ? 'L' : '%'; n.count = false; n.pos = b; n.end = p + strlen(u); out.push_back(n); }
         }
     }
     return out;
@@ -98,26 +119,70 @@ static inline std::vector<Num> numbers(const std::string &s) {
 static inline PitAsk parse(const std::string &heard, bool strict) {
     PitAsk a; std::string s = lower(heard);
     for (const char *drop : {"right now", "all right", "alright"}) for (size_t p; (p = s.find(drop)) != std::string::npos;) s.erase(p, strlen(drop));
+    // 연료 비율("연료 비율 0.9")은 먼저 떼어 낸다. 그 숫자를 연료량으로 읽지 않기 위해서다
+    for (const char *k : {"연료 비율", "연료비율", "연료비", "퓨얼 레이시오", "fuel ratio", "비율", "레이시오", "ratio"}) {
+        size_t p0 = find(s, k); if (p0 == std::string::npos) continue;
+        size_t q = p0 + strlen(k), lim = std::min(s.size(), q + 24), b = q;
+        while (b < lim && !isdigit((unsigned char)s[b])) b++;
+        size_t e = b; while (e < s.size() && (isdigit((unsigned char)s[e]) || ((s[e] == '.' || s[e] == ',') && e + 1 < s.size() && isdigit((unsigned char)s[e + 1])))) e++;
+        if (b < lim && e > b) {
+            std::string t = s.substr(b, e - b); for (char &c : t) if (c == ',') c = '.';
+            double v = atof(t.c_str()); if (v > 2) v /= 100;   // "90"이라고 하면 0.90
+            a.ratio = v; s.replace(p0, e - p0, " , ");
+        } else s.replace(p0, strlen(k), " ");
+        break;
+    }
     std::vector<Hit> hits;
-    const Keys *cats[3] = {&FUEL, &TYRE, &REPAIR};
-    for (int c = 0; c < 3; c++) for (auto *k : *cats[c]) for (size_t p = find(s, k); p != std::string::npos; p = find(s, k, p + 1)) hits.push_back({p, strlen(k), c});
+    const int NC = 8;
+    const Keys *cats[NC] = {&FUEL, &TYRE, &REPAIR, &BRAKE, &WING, &GRILLE, &PRESS, &DUCT};
+    for (int c = 0; c < NC; c++) for (auto *k : *cats[c]) for (size_t p = find(s, k); p != std::string::npos; p = find(s, k, p + 1)) {
+        if (c == 3) { size_t q = p + strlen(k); while (q < s.size() && (s[q] == ' ' || s[q] == 's')) q++; if (s.compare(q, 4, "duct") == 0 || s.compare(q, strlen("덕트"), "덕트") == 0) continue; }   // 브레이크 덕트는 덕트로 본다
+        if (c == 1) { size_t q = p + strlen(k); while (q < s.size() && (s[q] == ' ' || s[q] == 's')) q++; bool pr = false; for (auto *x : PRESS) pr |= s.compare(q, strlen(x), x) == 0; if (pr) continue; }   // "타이어 압력"은 압력으로 본다
+        hits.push_back({p, strlen(k), c});
+    }
     std::sort(hits.begin(), hits.end(), [](const Hit &x, const Hit &y) { return x.pos < y.pos; });
-    bool said[3] = {false, false, false}, neg[3] = {false, false, false}; std::string after[3];
+    bool said[NC] = {}, neg[NC] = {}; std::string after[NC], front[NC];
     for (size_t i = 0; i < hits.size(); i++) {
         const Hit &h = hits[i]; size_t end = s.size();
         for (size_t j = i + 1; j < hits.size(); j++) if (hits[j].cat != h.cat) { end = hits[j].pos; break; }
         size_t prevEnd = 0; for (size_t j = 0; j < i; j++) if (hits[j].cat != h.cat) prevEnd = hits[j].pos + hits[j].len;
-        size_t b = h.pos > 18 ? h.pos - 18 : 0; if (b < prevEnd) b = std::min(prevEnd, h.pos);
+        size_t b = h.pos > 24 ? h.pos - 24 : 0; if (b < prevEnd) b = std::min(prevEnd, h.pos);
         std::string before = s.substr(b, h.pos - b), aft = s.substr(h.pos + h.len, end - h.pos - h.len);
-        said[h.cat] = true; after[h.cat] += aft + " ";
+        said[h.cat] = true; after[h.cat] += aft + " "; front[h.cat] += before + " ";
         if (has(aft, NOT_AFTER) || has(before, NOT_BEFORE)) neg[h.cat] = true;
     }
 
-    // 연료: 숫자나 "가득"
-    if (!neg[0]) {
-        const Num *pick = nullptr; std::vector<Num> nums = numbers(s);
-        for (auto &n : nums) if (!n.count && n.unit) { pick = &n; break; }
-        if (!pick && (said[0] || !strict)) for (auto &n : nums) if (!n.count) { pick = &n; break; }
+    // 숫자가 어느 낱말에 딸린 것인지 본다. 타이어 쪽에 붙은 숫자("앞 타이어 미디엄 100%로")는 연료가 아니다.
+    // 리터로 말한 숫자와, 바로 뒤에 연료 낱말이 오는 숫자("50 percent fuel")는 언제나 연료다.
+    std::vector<Num> nums = numbers(s); bool worn100 = false;
+    for (auto &n : nums) {
+        if (n.count || n.unit == 'L') continue;
+        size_t q = n.end; while (q < s.size() && s[q] == ' ') q++;
+        if (s.compare(q, 3, "of ") == 0) q += 3;
+        bool fuelNext = false; for (auto *k : FUEL) if (s.compare(q, strlen(k), k) == 0) fuelNext = true;
+        if (fuelNext) { n.fuelNext = true; continue; }
+        size_t best = std::string::npos;
+        for (auto &h : hits) { size_t d = h.pos >= n.end ? h.pos - n.end : n.pos >= h.pos + h.len ? n.pos - (h.pos + h.len) : 0; if (d < best) { best = d; n.owner = h.cat; } }
+        if (n.owner == 1) { n.count = true; if (n.unit == '%' && n.v >= 99.5) worn100 = true; }
+    }
+    auto mine = [](const Num &n) { return !n.count && (n.unit == 'L' || n.fuelNext || n.owner <= 0); };   // 연료로 볼 수 있는 숫자
+    // 자리를 가리키는 말. 그 낱말 앞에서 먼저 찾고("좌측 전방 타이어"), 없으면 뒤에서 찾는다("타이어 앞만")
+    auto place = [&](int c, bool &pos) {
+        int m = 15; pos = false;
+        for (const std::string *t : {&front[c], &after[c]}) {
+            bool fr = has(*t, {"앞", "프론트", "전방", "전륜", "전면", "좌전", "우전", "전좌", "전우", "front"}), re = has(*t, {"뒤", "뒷", "리어", "후방", "후륜", "후면", "좌후", "우후", "후좌", "후우", "rear", "back"});
+            bool le = has(*t, {"왼", "좌측", "좌전", "좌후", "전좌", "후좌", "좌 ", "레프트", "left"}), ri = has(*t, {"오른", "우측", "우전", "우후", "전우", "후우", "우 ", "라이트", "right"});
+            if (!(fr || re || le || ri)) continue;
+            pos = true; m = (fr == re ? 15 : fr ? 3 : 12) & (le == ri ? 15 : le ? 5 : 10); break;
+        }
+        return m;
+    };
+    // 연료: 숫자나 "가득". "넣지 마"는 가장 적은 값으로 한다
+    if (neg[0]) { if (has(after[0], {"안 넣", "안넣", "넣지", "말고", "빼고", "없이", "필요 없", "필요없"}) || has(front[0], {"no ", "without ", "skip "})) a.fuel = 3; }
+    else {
+        const Num *pick = nullptr;
+        for (auto &n : nums) if (mine(n) && n.unit) { pick = &n; break; }
+        if (!pick && (said[0] || !strict)) for (auto &n : nums) if (mine(n)) { pick = &n; break; }
         bool full = has(s, {"가득", "만땅", "꽉", "fill it up", "fill up"}) || (said[0] && has(s, {"풀", "최대", "full", "max", "다 채", "끝까지"}));
         if (pick && (said[0] || !strict || pick->unit == 'L')) { a.fuel = 1; a.fuelNum = pick->v; a.fuelUnit = pick->unit; }
         else if (full && (said[0] || !strict)) a.fuel = 2;
@@ -125,27 +190,36 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
 
     // 타이어
     int comp = has(s, {"소프트", "soft"}) ? 0 : has(s, {"미디엄", "미디움", "medium"}) ? 1 : has(s, {"하드", "hard"}) ? 2 : has(s, {"웻", "웨트", "레인", "우천", "wet", "rain"}) ? 3 : -1;
-    if (!said[1] && !strict && (comp >= 0 || has(s, {"교체", "갈아", "change", "swap"}))) { said[1] = true; after[1] = s; neg[1] = has(s, NOT_AFTER); }   // 피트 명령만 받을 때는 "교체"만 말해도 타이어로 본다
+    if (!said[1] && !strict && (comp >= 0 || has(s, {"교체", "갈아", "변경", "교환", "change", "swap"}))) { bool other = false; for (int c = 3; c < NC; c++) other |= said[c]; if (!other) { said[1] = true; after[1] = s; neg[1] = has(s, NOT_AFTER); } }   // 피트 명령만 받을 때는 "교체"만 말해도 타이어로 본다
     if (said[1]) {
-        bool fr = has(s, {"앞", "프론트", "전륜", "front"}), re = has(s, {"뒤", "뒷", "리어", "후륜", "rear", "back"});
-        bool le = has(s, {"왼", "좌측", "left"}), ri = has(s, {"오른", "우측", "right"});
-        bool pos = fr || re || le || ri;
+        bool pos; int where = place(1, pos);
         if (neg[1]) a.tyres = 0;
         else if (!strict || comp >= 0 || pos || has(after[1], CHANGE) || has(s, {"new ", "change ", "swap ", "fresh ", "replace ", "새 타이", "four t", "4 t"})) {
-            a.tyres = 1; a.compound = comp;
-            int rows = fr == re ? 15 : fr ? 3 : 12, cols = le == ri ? 15 : le ? 5 : 10;
-            a.corners = rows & cols;
+            a.tyres = 1; a.compound = comp; a.fresh = worn100 || has(s, {"새 ", "새타이", "새걸", "새거", "새것", "새로", "신품", "new", "fresh"});
+            a.corners = where;
         }
     }
 
     // 수리
     if (said[2]) a.repair = neg[2] ? 0 : 1;
+    // 브레이크 교체
+    if (said[3]) { if (neg[3]) a.brakes = 0; else if (!strict || has(after[3], CHANGE) || has(s, {"new brake", "change brake", "replace brake", "swap brake"})) a.brakes = 1; }
+    // 윙, 그릴, 타이어 압력, 브레이크 덕트: 숫자나 "올려/내려"가 있어야 명령으로 본다
+    for (int c = 4; c < NC; c++) {
+        if (!said[c]) continue;
+        PitItem it; it.kind = c; bool pos; it.corners = place(c, pos);
+        for (auto &n : nums) if (!n.count && n.owner == c && n.unit != 'L') { it.hasNum = true; it.num = n.v; break; }
+        it.step = has(after[c], UP) ? 1 : has(after[c], DOWN) ? -1 : 0;
+        it.open = c == 7 && has(after[c], {"열", "오픈", "open"});
+        if (it.hasNum || it.step || it.open) a.items.push_back(it);
+    }
     return a;
 }
 
 // ------------------------------------------------------------------ 메뉴에 반영
 struct Plan {
     std::vector<std::pair<size_t, int>> set;   // 줄 번호, 고를 설정 번호
+    std::vector<std::pair<size_t, int>> loose; // 함께 맞춰 보내지만, 게임이 스스로 정하는 줄이라 검증하지 않는 것
     std::string show, say, err;                // 화면에 보일 요약(게임의 글자 그대로), 읽어 줄 요약, 할 수 없는 이유
 };
 static inline bool isMenu(const Json::V &m) {
@@ -183,57 +257,108 @@ static inline Plan plan(const Json::V &menu, const PitAsk &a) {
             else if (n.rfind("FUEL", 0) == 0 && n.find("RATIO") == std::string::npos) { if (fu < 0) fu = (int)i; }
         }
         int ri = (a.fuelUnit == 'L' && fu >= 0) ? fu : ve >= 0 ? ve : fu;
-        if (a.fuelUnit == 'p') { p.err = "랩 수로는 넣을 수 없습니다. 리터나 퍼센트로 말해 주세요"; return p; }
         if (ri < 0) { p.err = "피트 메뉴에 연료 항목이 없습니다"; return p; }
         const Json::V &r = rows[ri]; int n = (int)r.get("settings").a.size();
         if (n < 2) { p.err = "지금은 연료를 바꿀 수 없습니다"; return p; }
         int best = -1; double bestV = 0; bool numeric = false;
-        for (int k = 0; k < n; k++) {
-            double v; if (!firstNumber(rowText(r, k), v)) continue;
-            numeric = true;
-            if (a.fuel == 2 ? (best < 0 || v > bestV) : (best < 0 || fabs(v - a.fuelNum) < fabs(bestV - a.fuelNum) - 1e-9 || (fabs(fabs(v - a.fuelNum) - fabs(bestV - a.fuelNum)) < 1e-9 && v > bestV))) { best = k; bestV = v; }
+        if (a.fuel == 1 && a.fuelUnit == 'p') {   // 랩 수: 선택지에 적힌 랩 수("29% 7 랩")가 말한 만큼 되는 가장 적은 값
+            auto laps = [](const std::string &t, double &v) {
+                std::string low = lower(t);
+                for (const char *u : {"랩", "lap"}) { size_t q = low.find(u); if (q == std::string::npos) continue; size_t e = q; while (e > 0 && low[e - 1] == ' ') e--; size_t b = e; while (b > 0 && (isdigit((unsigned char)low[b - 1]) || low[b - 1] == '.')) b--; if (b < e) { v = atof(low.substr(b, e - b).c_str()); return true; } }
+                return false;
+            };
+            double v, top = -1; int topK = -1;
+            for (int k = 0; k < n; k++) if (laps(rowText(r, k), v)) { numeric = true; if (v > top) { top = v; topK = k; } if (best < 0 && v >= a.fuelNum - 1e-9) best = k; }
+            if (!numeric) { p.err = "이 차는 랩 수로 넣을 수 없습니다. 퍼센트나 리터로 말해 주세요"; return p; }
+            if (best < 0) best = topK;
+            firstNumber(rowText(r, best), bestV);
+        } else {
+            for (int k = 0; k < n; k++) {
+                double v; if (!firstNumber(rowText(r, k), v)) continue;
+                numeric = true;
+                bool better = best < 0 || (a.fuel == 2 ? v > bestV : a.fuel == 3 ? v < bestV : (fabs(v - a.fuelNum) < fabs(bestV - a.fuelNum) - 1e-9 || (fabs(fabs(v - a.fuelNum) - fabs(bestV - a.fuelNum)) < 1e-9 && v > bestV)));
+                if (better) { best = k; bestV = v; }
+            }
+            if (!numeric) { best = a.fuel == 2 ? n - 1 : a.fuel == 3 ? 0 : std::max(0, std::min(n - 1, (int)round(a.fuelNum))); bestV = best; }
         }
-        if (!numeric) { best = a.fuel == 2 ? n - 1 : std::max(0, std::min(n - 1, (int)round(a.fuelNum))); bestV = best; }
         p.set.push_back({(size_t)ri, best});
         std::string text = rowText(r, best), low = lower(text);
         add(p.show, "연료 " + (text.empty() ? numText(bestV) : text), "  ·  ");
         bool pct = text.find('%') != std::string::npos, lit = !pct && (low.find('l') != std::string::npos || low.find("리터") != std::string::npos);
         add(p.say, "연료 " + numText(bestV) + (pct ? " 퍼센트" : lit ? " 리터" : ve == ri ? " 퍼센트" : ""), ". ");
     }
+    if (a.ratio >= 0) {
+        int ri = -1;
+        for (size_t i = 0; i < rows.size() && ri < 0; i++) if (rowName(rows[i]).find("RATIO") != std::string::npos) ri = (int)i;
+        if (ri < 0) { p.err = "피트 메뉴에 연료 비율 항목이 없습니다"; return p; }
+        const Json::V &r = rows[ri]; int n = (int)r.get("settings").a.size(), best = -1; double bestV = 0;
+        for (int k = 0; k < n; k++) { double v; if (firstNumber(rowText(r, k), v) && (best < 0 || fabs(v - a.ratio) < fabs(bestV - a.ratio) - 1e-9)) { best = k; bestV = v; } }
+        if (n < 2 || best < 0) { p.err = "지금은 연료 비율을 바꿀 수 없습니다"; return p; }
+        p.set.push_back({(size_t)ri, best});
+        char sp[32]; snprintf(sp, sizeof sp, "%.2f", bestV);
+        add(p.show, "연료 비율 " + rowText(r, best), "  ·  "); add(p.say, std::string("연료 비율 ") + sp, ". ");
+    }
     if (a.tyres >= 0) {
-        static const char *COMP[] = {"soft", "medium", "hard", "wet"}, *COMP_KO[] = {"소프트", "미디엄", "하드", "웻"};
+        // 게임 언어에 따라 글자가 다르다 (영어 "New Medium", 한국어 "신규 미디엄")
+        static const Keys COMP[] = {{"soft", "소프트"}, {"medium", "미디엄", "미디움"}, {"hard", "하드"}, {"wet", "rain", "웨트", "웻", "레인"}};
+        static const char *COMP_KO[] = {"소프트", "미디엄", "하드", "웻"};
+        auto isComp = [](const std::string &t, int c) { for (auto *k : COMP[c]) if (t.find(k) != std::string::npos) return true; return false; };
+        auto isNew = [](const std::string &t) { return t.find("new") != std::string::npos || t.find("신규") != std::string::npos || t.find("새 ") != std::string::npos || t.find("신품") != std::string::npos; };
+        auto isUsed = [](const std::string &t) { return t.find("used") != std::string::npos || t.find("중고") != std::string::npos || t.find("사용") != std::string::npos; };
+        auto isMixed = [](const std::string &t) { return t.find("mixed") != std::string::npos || t.find("혼합") != std::string::npos; };
         int want = a.tyres ? a.corners : 0, found = 0; std::string chosen, prefer;
         auto isTyre = [](const std::string &n) { return (n.find("TIRE") != std::string::npos || n.find("TYRE") != std::string::npos) && n.find("PRESS") == std::string::npos; };
+        auto maskOf = [](const std::string &n) {
+            return n.rfind("FL", 0) == 0 ? 1 : n.rfind("FR", 0) == 0 && n.rfind("FRONT", 0) != 0 ? 2 : n.rfind("RL", 0) == 0 ? 4 : n.rfind("RR", 0) == 0 ? 8
+                 : n.rfind("F ", 0) == 0 || n.rfind("FRONT", 0) == 0 ? 3 : n.rfind("R ", 0) == 0 || n.rfind("REAR", 0) == 0 ? 12 : 15;
+        };
         auto noneOf = [](const Json::V &r) {
             int cnt = (int)r.get("settings").a.size();
-            for (int k = 0; k < cnt; k++) { std::string t = lower(rowText(r, k)); if (t.find("no change") != std::string::npos || t.find("no tire") != std::string::npos || t.find("no tyre") != std::string::npos || t == "none") return k; }
+            for (int k = 0; k < cnt; k++) {
+                std::string t = lower(rowText(r, k));
+                if (t.find("no change") != std::string::npos || t.find("no tire") != std::string::npos || t.find("no tyre") != std::string::npos || t == "none" || t.find("변경 없") != std::string::npos || t.find("변경없") != std::string::npos || t.find("교체 안") != std::string::npos) return k;
+            }
             return 0;
         };
+        int single = 0;   // 바퀴 하나짜리 줄이 맡는 자리
+        for (auto &r : rows) { std::string n = rowName(r); if (isTyre(n)) { int m = maskOf(n); if (m == 1 || m == 2 || m == 4 || m == 8) single |= m; } }
         // 종류를 말하지 않았으면, 이미 골라 둔 타이어가 있을 때 그것과 같은 것으로 맞춘다
-        for (auto &r : rows) if (prefer.empty() && isTyre(rowName(r)) && rowCur(r) != noneOf(r)) prefer = rowText(r, rowCur(r));
-        for (size_t i = 0; i < rows.size(); i++) {
+        for (auto &r : rows) if (prefer.empty() && isTyre(rowName(r)) && rowCur(r) != noneOf(r) && !isMixed(lower(rowText(r, rowCur(r))))) prefer = rowText(r, rowCur(r));
+        for (int pass = 0; pass < 2; pass++) for (size_t i = 0; i < rows.size(); i++) {
             std::string n = rowName(rows[i]);
             if (!isTyre(n)) continue;
-            int m = n.rfind("FL", 0) == 0 ? 1 : n.rfind("FR", 0) == 0 && n.rfind("FRONT", 0) != 0 ? 2 : n.rfind("RL", 0) == 0 ? 4 : n.rfind("RR", 0) == 0 ? 8
-                  : n.rfind("F ", 0) == 0 || n.rfind("FRONT", 0) == 0 ? 3 : n.rfind("R ", 0) == 0 || n.rfind("REAR", 0) == 0 ? 12 : 15;
+            int m = maskOf(n);
+            // 바퀴마다 줄이 따로 있으면, 여러 바퀴를 묶은 줄("TIRES:")은 게임이 알아서 맞추는 요약이다. 나중에 같은 값으로만 맞춰 두고 검증하지 않는다
+            bool summaryRow = (m & single) == m && m != 1 && m != 2 && m != 4 && m != 8;
+            if (summaryRow != (pass == 1)) continue;
             const Json::V &r = rows[i]; int cnt = (int)r.get("settings").a.size(); found++;
             int none = noneOf(r);
+            if (summaryRow) {
+                if ((m & want) == 0) p.loose.push_back({i, none});
+                else if ((m & want) == m && !chosen.empty() && chosen.find(", ") == std::string::npos) { for (int k = 0; k < cnt; k++) if (k != none && rowText(r, k) == chosen) { p.loose.push_back({i, k}); break; } }
+                continue;
+            }
             if ((m & want) == 0) { p.set.push_back({i, none}); continue; }
             if ((m & want) != m) continue;   // 일부만 해당하는 줄은 건드리지 않는다
-            int pick = -1;
-            if (a.compound >= 0) {
+            int pick = -1, comp = a.compound, cur = rowCur(r);
+            bool curOk = cur != none && cur >= 0 && cur < cnt && !isMixed(lower(rowText(r, cur)));
+            if (comp < 0 && a.fresh) {   // 새것을 달라고 했으면, 골라져 있던 것과 같은 종류의 새 타이어로 한다
+                std::string base = lower(curOk ? rowText(r, cur) : prefer);
+                for (int c = 0; c < 4; c++) if (isComp(base, c)) comp = c;
+            }
+            if (comp >= 0) {
                 int rank = 0;
                 for (int k = 0; k < cnt; k++) {
-                    std::string t = lower(rowText(r, k)); if (k == none || t.find(COMP[a.compound]) == std::string::npos) continue;
-                    int sc = t.find("new") != std::string::npos ? 3 : t.find("used") == std::string::npos ? 2 : 1;
+                    std::string t = lower(rowText(r, k)); if (k == none || isMixed(t) || !isComp(t, comp)) continue;
+                    int sc = isNew(t) ? 3 : !isUsed(t) ? 2 : 1;
                     if (sc > rank) { rank = sc; pick = k; }
                 }
-                if (pick < 0) { p.err = std::string(COMP_KO[a.compound]) + " 타이어가 피트 메뉴에 없습니다"; return p; }
-            } else if (rowCur(r) != none && rowCur(r) < cnt) pick = rowCur(r);
+                if (pick < 0) { p.err = std::string(COMP_KO[comp]) + " 타이어가 피트 메뉴에 없습니다"; return p; }
+            } else if (!a.fresh && curOk) pick = cur;
             else {
-                for (int k = 0; k < cnt && pick < 0 && !prefer.empty(); k++) if (k != none && rowText(r, k) == prefer) pick = k;
-                for (int k = 0; k < cnt && pick < 0; k++) if (k != none && lower(rowText(r, k)).find("new") != std::string::npos) pick = k;
-                for (int k = 0; k < cnt && pick < 0; k++) if (k != none) pick = k;
+                for (int k = 0; k < cnt && pick < 0 && !prefer.empty() && !a.fresh; k++) if (k != none && rowText(r, k) == prefer) pick = k;
+                for (int k = 0; k < cnt && pick < 0; k++) if (k != none && isNew(lower(rowText(r, k)))) pick = k;
+                for (int k = 0; k < cnt && pick < 0; k++) if (k != none && !isMixed(lower(rowText(r, k)))) pick = k;
                 if (pick < 0) { p.err = "지금은 타이어를 바꿀 수 없습니다"; return p; }
             }
             p.set.push_back({i, pick});
@@ -244,8 +369,9 @@ static inline Plan plan(const Json::V &menu, const PitAsk &a) {
                           : want == 1 ? "앞 왼쪽 타이어" : want == 2 ? "앞 오른쪽 타이어" : want == 4 ? "뒤 왼쪽 타이어" : "뒤 오른쪽 타이어";
         if (!want) { add(p.show, "타이어 그대로", "  ·  "); add(p.say, "타이어 교체 안 함", ". "); }
         else {
+            while (!chosen.empty() && chosen.back() == ' ') chosen.pop_back();
             add(p.show, std::string(where) + " " + chosen + (want == 15 ? "" : " (나머지 그대로)"), "  ·  ");
-            add(p.say, std::string(want == 15 ? "타이어 네 개" : where) + " 교체" + (a.compound >= 0 ? std::string(", ") + COMP_KO[a.compound] : ""), ". ");
+            add(p.say, std::string(want == 15 ? "타이어 네 개" : where) + " 교체" + (a.compound >= 0 ? std::string(", ") + COMP_KO[a.compound] : "") + (a.fresh ? ", 새것" : ""), ". ");
         }
     }
     if (a.repair >= 0) {
@@ -259,12 +385,52 @@ static inline Plan plan(const Json::V &menu, const PitAsk &a) {
             add(p.show, "수리 " + rowText(rows[ri], k), "  ·  "); add(p.say, a.repair ? "수리 함" : "수리 안 함", ". ");
         }
     }
+    for (auto &it : a.items) {
+        const char *label = it.kind == 4 ? "윙" : it.kind == 5 ? "그릴" : it.kind == 6 ? "타이어 압력" : "브레이크 덕트";
+        const char *key = it.kind == 4 ? "WING" : it.kind == 5 ? "GRILLE" : it.kind == 6 ? "PRESS" : "DUCT";
+        int found = 0, done = 0; std::string texts;
+        for (size_t i = 0; i < rows.size(); i++) {
+            std::string n = rowName(rows[i]); if (n.find(key) == std::string::npos) continue;
+            found++;
+            int m = n.rfind("FL", 0) == 0 ? 1 : n.rfind("FR", 0) == 0 && n.rfind("FRONT", 0) != 0 ? 2 : n.rfind("RL", 0) == 0 ? 4 : n.rfind("RR", 0) == 0 ? 8
+                  : n.rfind("F ", 0) == 0 || n.rfind("FRONT", 0) == 0 ? 3 : n.rfind("R ", 0) == 0 || n.rfind("REAR", 0) == 0 ? 12 : 15;
+            if (it.kind != 5 && (m & it.corners) != m) continue;
+            const Json::V &r = rows[i]; int cnt = (int)r.get("settings").a.size(), cur = std::max(0, std::min(cnt - 1, rowCur(r))), pick = -1;
+            if (cnt < 2) continue;
+            double lo = 0, hi = 0, curV = 0, v; bool numeric = false, curNum = firstNumber(rowText(r, cur), curV);
+            for (int k = 0; k < cnt; k++) if (firstNumber(rowText(r, k), v)) { if (!numeric || v < lo) lo = v; if (!numeric || v > hi) hi = v; numeric = true; }
+            if (it.open) { for (int k = 0; k < cnt && pick < 0; k++) if (!firstNumber(rowText(r, k), v)) pick = k; if (pick < 0) pick = 0; }
+            else if (it.hasNum && numeric) {
+                double want = it.step ? (curNum ? curV : lo) + it.step * it.num : it.num;
+                if (!it.step && (want < lo - 1e-9 || want > hi + 1e-9)) { p.err = std::string(label) + ": " + numText(lo) + "에서 " + numText(hi) + " 사이로 말해 주세요"; return p; }
+                double bestV = 0;
+                for (int k = 0; k < cnt; k++) if (firstNumber(rowText(r, k), v) && (pick < 0 || fabs(v - want) < fabs(bestV - want) - 1e-9)) { pick = k; bestV = v; }
+            }
+            else if (it.hasNum) pick = std::max(0, std::min(cnt - 1, (int)round(it.step ? cur + it.step * it.num : it.num)));
+            else pick = std::max(0, std::min(cnt - 1, cur + it.step));
+            p.set.push_back({i, pick}); done++;
+            std::string t = rowText(r, pick); if (texts.find(t) == std::string::npos) add(texts, t, ", ");
+        }
+        if (!found) { p.err = std::string("피트 메뉴에 ") + label + " 항목이 없습니다"; return p; }
+        if (!done) { p.err = std::string("지금은 ") + label + " 값을 바꿀 수 없습니다"; return p; }
+        int w = it.corners; std::string where = (it.kind == 5 || w == 15) ? "" : w == 3 ? "앞 " : w == 12 ? "뒤 " : w == 5 ? "왼쪽 " : w == 10 ? "오른쪽 " : w == 1 ? "앞 왼쪽 " : w == 2 ? "앞 오른쪽 " : w == 4 ? "뒤 왼쪽 " : "뒤 오른쪽 ";
+        add(p.show, where + label + " " + texts, "  ·  "); add(p.say, where + label + " " + texts, ". ");
+    }
+    if (a.brakes >= 0) {
+        int ri = -1;
+        for (size_t i = 0; i < rows.size() && ri < 0; i++) { std::string n = rowName(rows[i]); if (n.find("BRAKE") != std::string::npos && n.find("DUCT") == std::string::npos) ri = (int)i; }
+        if (ri < 0) { p.err = "피트 메뉴에 브레이크 교체 항목이 없습니다"; return p; }
+        int n = (int)rows[ri].get("settings").a.size();
+        if (n < 2) { p.err = "지금은 브레이크를 바꿀 수 없습니다"; return p; }
+        int k = a.brakes ? n - 1 : 0; p.set.push_back({(size_t)ri, k});
+        add(p.show, std::string("브레이크 교체 ") + rowText(rows[ri], k), "  ·  "); add(p.say, a.brakes ? "브레이크 교체" : "브레이크 교체 안 함", ". ");
+    }
     return p;
 }
 static inline bool changes(const Json::V &menu, const Plan &p) { for (auto &s : p.set) if (rowCur(menu.a[s.first]) != s.second) return true; return false; }
 // 고른 설정을 넣은 메뉴 전체. 게임으로 그대로 보낸다
 static inline std::string body(Json::V menu, const Plan &p) {
-    for (auto &s : p.set) if (Json::V *c = menu.a[s.first].find("currentSetting")) c->s = std::to_string(s.second);
+    for (auto *v : {&p.loose, &p.set}) for (auto &s : *v) if (Json::V *c = menu.a[s.first].find("currentSetting")) c->s = std::to_string(s.second);
     return menu.dump();
 }
 // 보낸 뒤 다시 읽은 메뉴와 비교해서, 게임이 받아들이지 않은 줄의 이름을 돌려준다
@@ -280,6 +446,11 @@ static inline std::string missed(const Json::V &sent, const Json::V &after, cons
 static inline std::string summary(const Json::V &menu) {   // 기록용
     std::string o;
     for (auto &r : menu.a) { o += r.get("name").s + "[" + r.get("currentSetting").s + "/" + std::to_string(r.get("settings").a.size()) + "]" + rowText(r, rowCur(r)) + " | "; }
+    return o;
+}
+static inline std::string choices(const Json::V &menu) {   // 기록용: 고를 것이 몇 개 안 되는 줄의 선택지 전부
+    std::string o;
+    for (auto &r : menu.a) { int n = (int)r.get("settings").a.size(); if (n < 2 || n > 12) continue; o += r.get("name").s; for (int k = 0; k < n; k++) o += (k ? "/" : " ") + rowText(r, k); o += " | "; }
     return o;
 }
 }   // namespace pit

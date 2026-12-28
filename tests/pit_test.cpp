@@ -1,4 +1,4 @@
-// 피트 명령 해석과 메뉴 반영 시험: g++ -std=c++17 -I../src pit_test.cpp -o pit_test && ./pit_test menu.json
+// 피트 명령 해석과 메뉴 반영 시험: g++ -std=c++17 -I../src pit_test.cpp -o pit_test && ./pit_test menu.json menu_ko.json
 #include "pit.h"
 #include <cstdio>
 #include <fstream>
@@ -30,6 +30,21 @@ int main(int argc, char **argv) {
         {"new tyres, wet", true, 0, 0, 1, 15, 3, -1},
         {"full fuel and keep the tires", true, 2, 0, 0, 15, -1, -1},
         {"front tires only, medium", true, 0, 0, 1, 3, 1, -1},
+        {"좌측 앞타이어 미디엄 100%로 교체", true, 0, 0, 1, 1, 1, -1},
+        {"좌측 앞타이어 미디엄 100%로 교체", false, 0, 0, 1, 1, 1, -1},
+        {"새 타이어", false, 0, 0, 1, 15, -1, -1},
+        {"새 타이어로 교체", true, 0, 0, 1, 15, -1, -1},
+        {"기름 60 넣고 앞타이어 미디엄 100%로 교체", true, 1, 60, 1, 3, 1, -1},
+        {"타이어 4개 100% 새걸로 갈고 연료 80%", false, 1, 80, 1, 15, -1, -1},
+        {"change tires and 50 percent fuel", true, 1, 50, 1, 15, -1, -1},
+        {"new tires 100% and fuel 45", false, 1, 45, 1, 15, -1, -1},
+        {"타이어 변경 없음", true, 0, 0, 0, 15, -1, -1},
+        {"타이어 변경없음", false, 0, 0, 0, 15, -1, -1},
+        {"좌측 전방 타이어 새걸로 교체", true, 0, 0, 1, 1, -1, -1},
+        {"전방 좌측 타이어 새걸로 교체", true, 0, 0, 1, 1, -1, -1},
+        {"우측 후방 타이어 교체", true, 0, 0, 1, 8, -1, -1},
+        {"후방 타이어 변경", true, 0, 0, 1, 12, -1, -1},
+        {"타이어 모두 교체", true, 0, 0, 1, 15, -1, -1},
         // 채팅으로 남아야 하는 말
         {"접촉해서 미안합니다", true, 0, 0, -1, 15, -1, -1},
         {"다음 바퀴에 피트 들어갑니다", true, 0, 0, -1, 15, -1, -1},
@@ -73,6 +88,14 @@ int main(int argc, char **argv) {
     run("앞 타이어만 하드로 교체", "앞 타이어 New Hard (나머지 그대로)", "앞 타이어 교체, 하드");
     run("타이어 그대로 두고 수리", "타이어 그대로  ·  수리 Repair All", "타이어 교체 안 함. 수리 함");
     { pit::Plan e = pit::plan(menu, pit::parse("기름 3랩", false)); check(!e.err.empty(), "laps rejected"); }
+    run("좌측 앞타이어 미디엄 100%로 교체", "앞 왼쪽 타이어 New Medium (나머지 그대로)", "앞 왼쪽 타이어 교체, 미디엄, 새것");
+    {   // 쓰던 타이어가 골라져 있어도 "새 타이어"라고 하면 같은 종류의 새것으로 바꾼다
+        Json::V used = menu; for (int i = 4; i <= 7; i++) used.a[i].find("currentSetting")->s = "5";
+        pit::Plan n = pit::plan(used, pit::parse("새 타이어", false)); bool ok = n.err.empty() && n.set.size() == 4; for (auto &x : n.set) ok = ok && x.second == 2;
+        check(ok, "new tyres replace a selected used set: " + n.show);
+        pit::Plan k = pit::plan(used, pit::parse("타이어 교체", false)); ok = k.err.empty(); for (auto &x : k.set) ok = ok && x.second == 5;
+        check(ok, "plain change keeps the selected set: " + k.show);
+    }
     // 반영한 메뉴: 고른 줄만 바뀌어야 한다
     std::string sent = pit::body(menu, p); Json::V after; check(pit::readMenu(sent, after), "sent menu readable");
     check(pit::changes(menu, p), "changes");
@@ -82,5 +105,72 @@ int main(int argc, char **argv) {
     check(pit::missed(menu, after, p).empty(), "nothing missed");
     check(pit::missed(menu, menu, p) == "VIRTUAL ENERGY: FL TIRE: FR TIRE: RR TIRE:", "missed: " + pit::missed(menu, menu, p));
     check(!pit::changes(after, p), "no changes after apply");
+    {   // 브레이크
+        PitAsk b1 = pit::parse("브레이크 교체", true), b2 = pit::parse("브레이크 교체 안 함", true), b3 = pit::parse("브레이크 덕트 열어", false), b4 = pit::parse("브레이크가 안 들어요", true);
+        check(b1.brakes == 1 && b2.brakes == 0 && b3.brakes == -1 && b4.brakes == -1, "brakes parse");
+    }
+    {   // 연료 비율
+        PitAsk r1 = pit::parse("연료 비율 0.9", true), r2 = pit::parse("연료비율 95로 하고 연료 60%", true), r3 = pit::parse("fuel ratio 1.0 and fuel 40 liters", true), r4 = pit::parse("기름 50리터", true);
+        check(fabs(r1.ratio - 0.9) < 1e-9 && r1.fuel == 0, "ratio only");
+        check(fabs(r2.ratio - 0.95) < 1e-9 && r2.fuel == 1 && r2.fuelNum == 60, "ratio + fuel");
+        check(fabs(r3.ratio - 1.0) < 1e-9 && r3.fuel == 1 && r3.fuelNum == 40, "ratio + fuel en");
+        check(r4.ratio < 0, "no ratio");
+        pit::Plan q = pit::plan(menu, r2); check(q.err.empty() && q.show == "연료 60%  ·  연료 비율 0.95", "ratio plan: " + q.show + q.err);
+    }
+    {   // 윙, 그릴, 압력, 덕트
+        auto one = [&](const char *t, bool strict, int kind, int corners, bool hasNum, double num, int step) {
+            PitAsk q = pit::parse(t, strict); bool ok = q.items.size() == 1 && q.items[0].kind == kind && q.items[0].corners == corners && q.items[0].hasNum == hasNum && (!hasNum || q.items[0].num == num) && q.items[0].step == step && !q.fuel && q.tyres < 0 && q.brakes < 0;
+            if (!ok && !q.items.empty()) printf("  got kind=%d corners=%d num=%g step=%d fuel=%d tyres=%d\n", q.items[0].kind, q.items[0].corners, q.items[0].num, q.items[0].step, q.fuel, q.tyres);
+            check(ok, std::string("item: ") + t);
+        };
+        one("후방 윙 4.8", true, 4, 12, true, 4.8, 0);
+        one("윙 올려", true, 4, 15, false, 0, 1);
+        one("그릴 3", true, 5, 15, true, 3, 0);
+        one("타이어 압력 140", true, 6, 15, true, 140, 0);
+        one("타이어 압력 140", false, 6, 15, true, 140, 0);
+        one("전방 좌측 압력 138", true, 6, 1, true, 138, 0);
+        one("뒤 타이어 공기압 2 내려", true, 6, 12, true, 2, -1);
+        one("전방 브레이크 덕트 30%", true, 7, 3, true, 30, 0);
+        one("브레이크 덕트 열어", false, 7, 15, false, 0, 0);
+        one("rear tire pressure 142", true, 6, 12, true, 142, 0);
+        PitAsk m = pit::parse("연료 60% 넣고 앞 타이어 교체하고 뒤 압력 140, 윙 5", true);
+        check(m.fuel == 1 && m.fuelNum == 60 && m.tyres == 1 && m.corners == 3 && m.items.size() == 2 && m.items[0].kind == 4 && m.items[0].num == 5 && m.items[1].kind == 6 && m.items[1].corners == 12 && m.items[1].num == 140, "mixed command");
+        check(!pit::parse("the wing is damaged", true).any() && !pit::parse("압력이 너무 높아요", true).any(), "chat stays chat");
+    }
+    if (argc > 2) {   // 한국어로 설정된 실제 게임의 메뉴 모양
+        std::ifstream g(argv[2]); std::stringstream gs; gs << g.rdbuf(); Json::V ko; check(pit::readMenu(gs.str(), ko), "ko menu");
+        auto runKo = [&](const char *text, bool strict, const char *show, std::vector<int> tyres) {   // tyres: TIRES, FL, FR, RL, RR의 적용 뒤 값
+            pit::Plan q = pit::plan(ko, pit::parse(text, strict)); Json::V after; pit::readMenu(pit::body(ko, q), after);
+            bool ok = q.err.empty() && q.show == show; for (int i = 0; i < 5; i++) ok = ok && pit::rowCur(after.a[4 + i]) == tyres[i];
+            printf("%-45s -> %s | %s%s%s | %d %d %d %d %d\n", text, q.show.c_str(), q.say.c_str(), q.err.empty() ? "" : " | ERR ", q.err.c_str(), pit::rowCur(after.a[4]), pit::rowCur(after.a[5]), pit::rowCur(after.a[6]), pit::rowCur(after.a[7]), pit::rowCur(after.a[8]));
+            check(ok, std::string("ko plan: ") + text);
+            check(pit::missed(ko, after, q).empty(), std::string("ko verify: ") + text);
+            for (auto &x : q.set) check(pit::rowName(ko.a[x.first]) != "TIRES:", "summary row is not verified");
+        };
+        runKo("타이어 변경 없음", true, "타이어 그대로", {0, 0, 0, 0, 0});
+        runKo("타이어 모두 교체", true, "타이어 4개 신규 미디엄", {1, 1, 1, 1, 1});
+        runKo("좌측 전방 타이어 새걸로 교체", true, "앞 왼쪽 타이어 신규 미디엄 (나머지 그대로)", {4, 1, 0, 0, 0});
+        runKo("타이어 하드로 교체", true, "타이어 4개 신규 하드", {2, 2, 2, 2, 2});
+        runKo("뒤 타이어 웻", false, "뒤 타이어 신규 웨트 (나머지 그대로)", {4, 0, 0, 3, 3});
+        runKo("연료 50% 넣고 브레이크 교체", true, "연료 50% 5 랩  ·  브레이크 교체 예", {4, 1, 0, 1, 0});
+        auto item = [&](const char *text, const char *show) { pit::Plan q = pit::plan(ko, pit::parse(text, true)); printf("%-45s -> %s%s%s\n", text, q.show.c_str(), q.err.empty() ? "" : " | ERR ", q.err.c_str()); check(q.err.empty() && q.show == show, std::string("ko item: ") + text); };
+        item("기름 5랩", "연료 50% 5 랩");
+        item("기름 2랩", "연료 20% 2 랩");
+        item("기름 8랩", "연료 100% 10 랩");
+        item("연료 넣지 마", "연료 0% 0 랩");
+        item("기름 말고 타이어만 교체", "연료 0% 0 랩  ·  타이어 4개 신규 미디엄");
+        item("연료비율 0.86", "연료 비율 0.86");
+        item("후방 윙 4.8", "뒤 윙 4.8 deg");
+        item("윙 올려", "윙 7.6 deg");
+        item("그릴 3", "그릴 3");
+        item("타이어 압력 140", "타이어 압력 140");
+        item("전방 좌측 압력 138", "앞 왼쪽 타이어 압력 138");
+        item("뒤 타이어 공기압 2 올려", "뒤 타이어 압력 138");
+        item("전방 브레이크 덕트 30%", "앞 브레이크 덕트 30%");
+        item("브레이크 덕트 열어", "브레이크 덕트 열기");
+        item("모두 수리", "수리할 곳 없음");
+        { pit::Plan q = pit::plan(ko, pit::parse("타이어 압력 20", true)); check(q.err == "타이어 압력: 136에서 142 사이로 말해 주세요", "range: " + q.err); }
+        { pit::Plan q = pit::plan(ko, pit::parse("소프트 타이어로 교체", true)); check(q.err == "소프트 타이어가 피트 메뉴에 없습니다", "missing compound: " + q.err); }
+    }
     printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad ? 1 : 0;
 }
