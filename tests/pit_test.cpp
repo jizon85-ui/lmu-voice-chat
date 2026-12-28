@@ -55,7 +55,9 @@ int main(int argc, char **argv) {
         {"3 laps left, hard racing", true, 0, 0, -1, 15, -1, -1},
         {"기름이 없어요", true, 0, 0, -1, 15, -1, -1},
         // 피트 명령만 받을 때는 짧게 말해도 된다
-        {"50", false, 1, 50, -1, 15, -1, -1},
+        {"50", false, 0, 0, -1, 15, -1, -1},
+        {"50리터", false, 1, 50, -1, 15, -1, -1},
+        {"8랩", false, 1, 8, -1, 15, -1, -1},
         {"타이어", false, 0, 0, 1, 15, -1, -1},
         {"미디엄", false, 0, 0, 1, 15, 1, -1},
         {"네 개 다 교체", false, 0, 0, 1, 15, -1, -1},
@@ -150,8 +152,8 @@ int main(int argc, char **argv) {
         runKo("타이어 변경 없음", true, "타이어 그대로", {0, 0, 0, 0, 0});
         runKo("타이어 모두 교체", true, "타이어 4개 신규 미디엄", {1, 1, 1, 1, 1});
         runKo("좌측 전방 타이어 새걸로 교체", true, "앞 왼쪽 타이어 신규 미디엄 (나머지 그대로)", {4, 1, 0, 0, 0});
-        runKo("타이어 하드로 교체", true, "타이어 4개 신규 하드", {2, 2, 2, 2, 2});
-        runKo("뒤 타이어 웻", false, "뒤 타이어 신규 웨트 (나머지 그대로)", {4, 0, 0, 3, 3});
+        { pit::Plan q = pit::plan(ko, pit::parse("타이어 하드로 교체", true)); check(q.err == "하드 타이어가 피트 메뉴에 없습니다", "no hard: " + q.err); }
+        runKo("뒤 타이어 웻", false, "뒤 타이어 신규 젖음 (나머지 그대로)", {4, 0, 0, 2, 2});
         runKo("연료 50% 넣고 브레이크 교체", true, "연료 50% 5 랩  ·  브레이크 교체 예", {4, 1, 0, 1, 0});
         auto item = [&](const char *text, const char *show) { pit::Plan q = pit::plan(ko, pit::parse(text, true)); printf("%-45s -> %s%s%s\n", text, q.show.c_str(), q.err.empty() ? "" : " | ERR ", q.err.c_str()); check(q.err.empty() && q.show == show, std::string("ko item: ") + text); };
         item("기름 5랩", "연료 50% 5 랩");
@@ -170,6 +172,8 @@ int main(int argc, char **argv) {
         item("브레이크 덕트 열어", "브레이크 덕트 열기");
         item("모두 수리", "수리할 곳 없음");
         { pit::Plan q = pit::plan(ko, pit::parse("타이어 압력 20", true)); check(q.err == "타이어 압력: 136에서 142 사이로 말해 주세요", "range: " + q.err); }
+        { Json::V inv = ko; for (int i = 5; i <= 8; i++) inv.a[i].find("currentSetting")->s = "3";   // INVALID가 골라져 있어도 그것을 유지하지 않는다
+          pit::Plan q = pit::plan(inv, pit::parse("타이어 교체", true)); bool ok = q.err.empty(); for (auto &x : q.set) ok = ok && x.second == 1; check(ok, "INVALID is never picked: " + q.show); }
         { pit::Plan q = pit::plan(ko, pit::parse("소프트 타이어로 교체", true)); check(q.err == "소프트 타이어가 피트 메뉴에 없습니다", "missing compound: " + q.err); }
     }
     printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad ? 1 : 0;
