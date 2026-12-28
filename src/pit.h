@@ -170,7 +170,7 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
     auto place = [&](int c, bool &pos) {
         int m = 15; pos = false;
         for (const std::string *t : {&front[c], &after[c]}) {
-            bool fr = has(*t, {"앞", "프론트", "전방", "전륜", "전면", "좌전", "우전", "전좌", "전우", "front"}), re = has(*t, {"뒤", "뒷", "리어", "후방", "후륜", "후면", "좌후", "우후", "후좌", "후우", "rear", "back"});
+            bool fr = has(*t, {"앞", "프론트", "전방", "전반", "전륜", "전면", "좌전", "우전", "전좌", "전우", "front"}), re = has(*t, {"뒤", "뒷", "리어", "후방", "후반", "후륜", "후면", "좌후", "우후", "후좌", "후우", "rear", "back"});
             bool le = has(*t, {"왼", "좌측", "좌전", "좌후", "전좌", "후좌", "좌 ", "레프트", "left"}), ri = has(*t, {"오른", "우측", "우전", "우후", "전우", "후우", "우 ", "라이트", "right"});
             if (!(fr || re || le || ri)) continue;
             pos = true; m = (fr == re ? 15 : fr ? 3 : 12) & (le == ri ? 15 : le ? 5 : 10); break;
@@ -195,7 +195,7 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
         bool pos; int where = place(1, pos);
         if (neg[1]) a.tyres = 0;
         else if (!strict || comp >= 0 || pos || has(after[1], CHANGE) || has(s, {"new ", "change ", "swap ", "fresh ", "replace ", "새 타이", "four t", "4 t"})) {
-            a.tyres = 1; a.compound = comp; a.fresh = worn100 || has(s, {"새 ", "새타이", "새걸", "새거", "새것", "새로", "신품", "new", "fresh"});
+            a.tyres = 1; a.compound = comp; a.fresh = worn100 || has(s, {"새 ", "새타이", "새걸", "새거", "새것", "새로", "세 타이", "세타이", "세걸", "세 걸", "세거", "세 거", "신품", "new", "fresh"});
             a.corners = where;
         }
     }
