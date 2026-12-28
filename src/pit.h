@@ -53,7 +53,7 @@ static const Keys UP = {"올려", "올리", "올림", "높여", "높이", "증�
 static const Keys DOWN = {"내려", "내리", "내림", "낮춰", "낮추", "감소", "마이너스", "down", "decrease", "lower", "less"};
 static const Keys REPAIR = {"수리", "리페어", "고쳐", "고치", "repair", "fix"};
 // 그 낱말 뒤에 오는 부정 (한국어는 뒤에, 영어는 앞뒤에 온다)
-static const Keys NOT_AFTER = {"그대로", "유지", "안 갈", "안갈", "갈지", "교체 안", "교체안", "교체하지", "교체 하지", "바꾸지", "안 바꿔", "안바꿔", "안 바꾸", "안바꾸",
+static const Keys NOT_AFTER = {"그대로", "유지", "안 갈", "안갈", "갈지", "교체 안", "교체안", "교체하지", "교체 하지", "바꾸지", "안 바꿔", "안바꿔", "안 바꾸", "안바꾸", "안 바꿀", "안바꿀", "안 갈", "지 마", "지마", "지 말", "생략", "없음", "안 할", "안할", "안 하", "안하",
                                "말고", "빼고", "없이", "필요 없", "필요없", "놔둬", "놔두", "냅둬", "하지 마", "하지마", "안 해", "안해", "안 함", "안함", "안 넣", "안넣", "넣지",
                                "고치지", "금지", "변경 없", "변경없", "변경 안", "변경안", "변경하지", "변경 하지", "교환 안", "교환안", "교환하지", "노 체인지", "노체인지", "no change", "stay", "unchanged", "as is", "as they are", "don't change", "dont change", "not change"};
 static const Keys NOT_BEFORE = {"no ", "not ", "don't ", "dont ", "keep ", "without ", "leave ", "skip ", "same "};
@@ -103,13 +103,25 @@ static inline std::vector<Num> numbers(const std::string &s) {
         } else i++;
     }
     // "오십 리터"처럼 글자로 적힌 수: 단위를 찾아 그 앞의 수사를 읽는다
-    for (const char *u : {"리터", "퍼센트", "프로"}) {
+    // 고유어 수사(다섯 랩, 열두 바퀴)는 긴 것부터 견준다
+    static const struct { const char *w; int v; } NATIVE[] = {
+        {"열아홉", 19}, {"열여덟", 18}, {"열일곱", 17}, {"열여섯", 16}, {"열다섯", 15}, {"열네", 14}, {"열넷", 14}, {"열세", 13}, {"열셋", 13}, {"열두", 12}, {"열둘", 12}, {"열한", 11}, {"열하나", 11},
+        {"스무", 20}, {"스물", 20}, {"아홉", 9}, {"여덟", 8}, {"여덜", 8}, {"일곱", 7}, {"여섯", 6}, {"다섯", 5}, {"하나", 1}, {"열", 10}, {"네", 4}, {"넷", 4}, {"세", 3}, {"셋", 3}, {"두", 2}, {"둘", 2}, {"한", 1}};
+    for (const char *u : {"리터", "퍼센트", "프로", "랩", "바퀴"}) {
         for (size_t p = s.find(u); p != std::string::npos; p = s.find(u, p + 1)) {
             size_t e = p; while (e > 0 && s[e - 1] == ' ') e--;
+            if (e > 0 && isdigit((unsigned char)s[e - 1])) continue;   // 숫자로 적힌 것은 위에서 읽었다
+            char unit = std::string(u) == "리터" ? 'L' : (std::string(u) == "랩" || std::string(u) == "바퀴") ? 'p' : '%';
             size_t b = e;
             while (b >= 3) { std::string c = s.substr(b - 3, 3); double d; if (!koNumber(c, d)) break; b -= 3; }
-            double v;
-            if (b < e && koNumber(s.substr(b, e - b), v) && v > 0) { Num n; n.v = v; n.unit = std::string(u) == "리터" ? 'L' : '%'; n.count = false; n.pos = b; n.end = p + strlen(u); out.push_back(n); }
+            double v = 0; bool ok = b < e && koNumber(s.substr(b, e - b), v) && v > 0;
+            if (!ok && unit == 'p') for (auto &nv : NATIVE) { size_t l = strlen(nv.w); if (e >= l && s.compare(e - l, l, nv.w) == 0) { b = e - l; v = nv.v; ok = true; break; } }
+            if (ok && unit == 'p' && b > 0 && s[b - 1] != ' ') {   // 다른 낱말의 끝 글자를 수로 읽지 않는다. 연료 낱말에 붙여 쓴 것("연료다섯랩")만 받는다
+                std::string pre = s.substr(0, b); bool glued = false;
+                for (const char *pt : {"", "는", "은", "를", "을", "만", "도"}) { std::string q = pre; size_t l = strlen(pt); if (l && (q.size() < l || q.compare(q.size() - l, l, pt) != 0)) continue; q.resize(q.size() - l); for (auto *k : FUEL) { size_t kl = strlen(k); if (q.size() >= kl && q.compare(q.size() - kl, kl, k) == 0) glued = true; } }
+                if (!glued) ok = false;
+            }
+            if (ok) { Num n; n.v = v; n.unit = unit; n.count = false; n.pos = b; n.end = p + strlen(u); out.push_back(n); }
         }
     }
     return out;
@@ -134,7 +146,7 @@ static inline int cornerGroups(const std::string &t) {
         i += strlen(m->w);
         if (!m->f) { if (g) { out |= mask(g); g = 0; } continue; }
         bool full = (g & 3) && (g & 12);
-        if (full && (g & m->f) != m->f) { out |= mask(g); g = 0; }   // 자리 하나가 끝났고 다른 자리 말이 나왔다
+        if (full) { out |= mask(g); g = 0; }   // 자리 하나가 끝났으니 다음 자리 말은 다른 바퀴다
         g |= m->f;
     }
     if (g) out |= mask(g);
@@ -182,7 +194,7 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
     // 리터로 말한 숫자와, 바로 뒤에 연료 낱말이 오는 숫자("50 percent fuel")는 언제나 연료다.
     std::vector<Num> nums = numbers(s); bool worn100 = false;
     for (auto &n : nums) {
-        if (n.count || n.unit == 'L') continue;
+        if (n.unit == 'L') continue;
         size_t q = n.end; while (q < s.size() && s[q] == ' ') q++;
         if (s.compare(q, 3, "of ") == 0) q += 3;
         bool fuelNext = false; for (auto *k : FUEL) if (s.compare(q, strlen(k), k) == 0) fuelNext = true;
@@ -193,9 +205,9 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
     }
     auto mine = [](const Num &n) { return !n.count && (n.unit == 'L' || n.fuelNext || n.owner <= 0); };   // 연료로 볼 수 있는 숫자
     // 자리를 가리키는 말. 그 낱말 앞에서 먼저 찾고("좌측 전방 타이어"), 없으면 뒤에서 찾는다("타이어 앞만")
-    auto place = [&](int c, bool &pos) {
+    auto placeIn = [&](const std::string &fr0, const std::string &af0, bool &pos) {
         int m = 15; pos = false;
-        for (const std::string *t : {&front[c], &after[c]}) {
+        for (const std::string *t : {&fr0, &af0}) {
             bool fr = has(*t, {"앞", "프론트", "전방", "전반", "전륜", "전면", "좌전", "우전", "전좌", "전우", "front"}), re = has(*t, {"뒤", "뒷", "리어", "후방", "후반", "후륜", "후면", "좌후", "우후", "후좌", "후우", "rear", "back"});
             bool le = has(*t, {"왼", "좌측", "좌전", "좌후", "전좌", "후좌", "좌 ", "레프트", "left"}), ri = has(*t, {"오른", "우측", "우전", "우후", "전우", "후우", "우 ", "라이트", "right"});
             if (!(fr || re || le || ri)) continue;
@@ -203,20 +215,22 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
         }
         return m;
     };
+    auto place = [&](int c, bool &pos) { return placeIn(front[c], after[c], pos); };
     // 연료: 숫자나 "가득". "넣지 마"는 가장 적은 값으로 한다
-    if (neg[0]) { if (has(after[0], {"안 넣", "안넣", "넣지", "말고", "빼고", "없이", "필요 없", "필요없"}) || has(front[0], {"no ", "without ", "skip "})) a.fuel = 3; }
+    if (neg[0]) { if (has(after[0], {"안 넣", "안넣", "넣지", "말고", "빼고", "없이", "필요 없", "필요없", "하지 마", "하지마", "안 해", "안해", "안 함", "안함", "안 할", "금지", "생략", "없음", "지 마", "지마"}) || has(front[0], {"no ", "without ", "skip "})) a.fuel = 3; }
     else {
         const Num *pick = nullptr;
         for (auto &n : nums) if (mine(n) && n.unit) { pick = &n; break; }
         if (!pick && said[0]) for (auto &n : nums) if (mine(n)) { pick = &n; break; }   // 단위 없는 숫자는 연료라고 말했을 때만 받는다 (잘못 들은 숫자만으로 바꾸지 않기 위해서)
-        bool full = has(s, {"가득", "만땅", "꽉", "fill it up", "fill up"}) || (said[0] && has(s, {"풀", "최대", "full", "max", "다 채", "끝까지"}));
+        bool full = has(s, {"가득", "만땅", "꽉", "fill it up", "fill up"}) || (said[0] && has(s, {"풀", "최대", "full", "max", "다 채", "다채", "끝까지"}));
         if (pick && (said[0] || !strict || pick->unit == 'L')) { a.fuel = 1; a.fuelNum = pick->v; a.fuelUnit = pick->unit; }
         else if (full && (said[0] || !strict)) a.fuel = 2;
     }
 
     // 타이어
     int comp = has(s, {"소프트", "soft"}) ? 0 : has(s, {"미디엄", "미디움", "medium"}) ? 1 : has(s, {"하드", "hard"}) ? 2 : has(s, {"웻", "웨트", "레인", "우천", "wet", "rain"}) ? 3 : -1;
-    if (!said[1] && !strict && (comp >= 0 || has(s, {"교체", "갈아", "변경", "교환", "change", "swap"}))) { bool other = false; for (int c = 3; c < NC; c++) other |= said[c]; if (!other) { said[1] = true; after[1] = s; neg[1] = has(s, NOT_AFTER); } }   // 피트 명령만 받을 때는 "교체"만 말해도 타이어로 본다
+    bool wheel = has(s, {"앞바퀴", "뒷바퀴", "뒤바퀴"}) || (has(s, {"바퀴"}) && has(s, {"다 ", "전부", "모두", "모든", "개"}) && !has(s, {"랩", "남았", "돌"}));   // 타이어를 바퀴라고 말한 경우
+    if (!said[1] && (!strict || wheel) && (comp >= 0 || has(s, {"교체", "갈아", "변경", "교환", "change", "swap"}) || (wheel && has(s, {"바꿔", "바꾸", "새걸", "새거"})))) { bool other = false; for (int c = 3; c < NC; c++) other |= said[c]; if (!other) { said[1] = true; after[1] = s; neg[1] = has(s, NOT_AFTER); } }   // 피트 명령만 받을 때는 "교체"만 말해도 타이어로 본다
     if (said[1]) {
         bool pos; int where = place(1, pos);
         {   // 타이어라는 말 앞에 자리를 여러 개 말했으면 그 자리들을 모두 고른다
@@ -230,20 +244,40 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
         }
         if (neg[1]) a.tyres = 0;
         else if (!strict || comp >= 0 || pos || has(after[1], CHANGE) || has(s, {"new ", "change ", "swap ", "fresh ", "replace ", "새 타이", "four t", "4 t"})) {
-            a.tyres = 1; a.compound = comp; a.fresh = worn100 || has(s, {"새 ", "새타이", "새걸", "새거", "새것", "새로", "세 타이", "세타이", "세걸", "세 걸", "세거", "세 거", "신품", "new", "fresh"});
+            a.tyres = 1; a.compound = comp; a.fresh = worn100 || has(front[1] + " " + after[1], {"새 ", "새타이", "새걸", "새거", "새것", "새로", "세 타이", "세타이", "세걸", "세 걸", "세거", "세 거", "신품", "new", "fresh"});
             a.corners = where;
         }
     }
 
     // 수리
-    if (said[2]) a.repair = neg[2] ? 0 : has(s, {"차체", "차채", "자체", "차대", "섀시", "샤시", "샤스", "새시", "쉐시", "바디", "외관", "보디", "body", "chassis"}) && !has(s, {"모두", "전부", "전체", "all", "everything"}) ? 2 : 1;
+    const std::string rc = front[2] + " " + after[2];   // 수리라는 말의 앞뒤만 본다 ("타이어 전부 교체, 차체만 수리")
+    if (said[2]) a.repair = neg[2] ? 0 : has(rc, {"차체", "차채", "자체", "차대", "섀시", "샤시", "샤스", "새시", "쉐시", "바디", "외관", "보디", "body", "chassis"}) && !has(rc, {"모두", "전부", "전체", "all", "everything"}) ? 2 : 1;
     // 브레이크 교체
     if (said[3]) { if (neg[3]) a.brakes = 0; else if (!strict || has(after[3], CHANGE) || has(s, {"new brake", "change brake", "replace brake", "swap brake"})) a.brakes = 1; }
     // 윙, 그릴, 타이어 압력, 브레이크 덕트: 숫자나 "올려/내려"가 있어야 명령으로 본다
     for (int c = 4; c < NC; c++) {
         if (!said[c]) continue;
+        // 같은 항목을 자리별로 두 번 말한 경우("앞 타이어 압력 138 뒤 타이어 압력 142"): 숫자를 경계로 나눠서 따로 읽는다
+        std::vector<const Hit *> hc; for (auto &h : hits) if (h.cat == c) hc.push_back(&h);
+        if (hc.size() >= 2) {
+            std::vector<PitItem> parts; size_t from = 0; for (auto &h : hits) if (h.cat != c && h.pos < hc[0]->pos) from = h.pos + h.len;
+            bool ok = true;
+            for (size_t i = 0; i < hc.size() && ok; i++) {
+                size_t hEnd = hc[i]->pos + hc[i]->len, lim = i + 1 < hc.size() ? hc[i + 1]->pos : s.size();
+                if (i + 1 == hc.size()) for (auto &h : hits) if (h.cat != c && h.pos >= hEnd) { lim = h.pos; break; }
+                const Num *num = nullptr; for (auto &n : nums) if ((!n.count || c == 5) && n.unit != 'L' && n.pos >= hEnd && n.pos < lim && (!num || n.pos < num->pos)) num = &n;
+                if (!num) { ok = false; break; }
+                size_t segEnd = i + 1 < hc.size() ? num->end : lim;
+                std::string fr0 = s.substr(from, hc[i]->pos - from), af0 = s.substr(hEnd, segEnd - hEnd);
+                PitItem it; it.kind = c; bool pos; it.corners = placeIn(fr0, af0, pos); it.hasNum = true; it.num = num->v;
+                it.step = has(af0, UP) ? 1 : has(af0, DOWN) ? -1 : 0;
+                parts.push_back(it); from = num->end;
+            }
+            bool differ = ok; for (size_t i = 0; i < parts.size() && differ; i++) for (size_t j = i + 1; j < parts.size(); j++) if (parts[i].corners & parts[j].corners) differ = false;   // 자리가 겹치면 한 항목으로 본다
+            if (differ) { for (auto &it : parts) a.items.push_back(it); continue; }
+        }
         PitItem it; it.kind = c; bool pos; it.corners = place(c, pos);
-        for (auto &n : nums) if (!n.count && n.owner == c && n.unit != 'L') { it.hasNum = true; it.num = n.v; break; }
+        for (auto &n : nums) if ((!n.count || c == 5) && n.owner == c && n.unit != 'L') { it.hasNum = true; it.num = n.v; break; }
         it.step = has(after[c], UP) ? 1 : has(after[c], DOWN) ? -1 : 0;
         it.open = c == 7 && has(after[c], {"열", "오픈", "open"});
         if (it.hasNum || it.step || it.open) a.items.push_back(it);
