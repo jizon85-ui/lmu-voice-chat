@@ -115,6 +115,32 @@ static inline std::vector<Num> numbers(const std::string &s) {
     return out;
 }
 
+// 타이어 자리를 여러 개 말했을 때("전방 우측, 후방 우측")의 자리 묶음. 자리 말이 없으면 0
+// 앞뒤와 좌우가 다 정해진 뒤에 또 자리 말이 나오거나, 쉼표나 "하고" 같은 말이 나오면 새 자리로 본다
+static inline int cornerGroups(const std::string &t) {
+    struct W { const char *w; int f; };   // f: 1 앞, 2 뒤, 4 왼쪽, 8 오른쪽, 0 나눔
+    static const W words[] = {
+        {"좌전", 5}, {"전좌", 5}, {"우전", 9}, {"전우", 9}, {"좌후", 6}, {"후좌", 6}, {"우후", 10}, {"후우", 10},
+        {"프론트", 1}, {"전방", 1}, {"전반", 1}, {"전륜", 1}, {"전면", 1}, {"front", 1}, {"앞", 1},
+        {"리어", 2}, {"후방", 2}, {"후반", 2}, {"후륜", 2}, {"후면", 2}, {"rear", 2}, {"back", 2}, {"뒤", 2}, {"뒷", 2},
+        {"좌측", 4}, {"레프트", 4}, {"left", 4}, {"왼", 4}, {"좌 ", 4},
+        {"우측", 8}, {"라이트", 8}, {"right", 8}, {"오른", 8}, {"우 ", 8},
+        {",", 0}, {"그리고", 0}, {"하고", 0}, {"이랑", 0}, {"랑 ", 0}, {"및", 0}, {" and ", 0}, {"&", 0}, {"타이어", 0}, {"tire", 0}, {"tyre", 0}};
+    auto mask = [](int g) { bool fr = g & 1, re = g & 2, le = g & 4, ri = g & 8; return ((fr == re ? 15 : fr ? 3 : 12) & (le == ri ? 15 : le ? 5 : 10)); };
+    int out = 0, g = 0;
+    for (size_t i = 0; i < t.size();) {
+        const W *m = nullptr; for (auto &w : words) if (t.compare(i, strlen(w.w), w.w) == 0) { m = &w; break; }
+        if (!m) { i++; continue; }
+        i += strlen(m->w);
+        if (!m->f) { if (g) { out |= mask(g); g = 0; } continue; }
+        bool full = (g & 3) && (g & 12);
+        if (full && (g & m->f) != m->f) { out |= mask(g); g = 0; }   // 자리 하나가 끝났고 다른 자리 말이 나왔다
+        g |= m->f;
+    }
+    if (g) out |= mask(g);
+    return out;
+}
+
 // strict: 채팅과 함께 쓸 때. 무엇을 하라는 말이 분명할 때만 피트 명령으로 본다
 static inline PitAsk parse(const std::string &heard, bool strict) {
     PitAsk a; std::string s = lower(heard);
@@ -193,6 +219,15 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
     if (!said[1] && !strict && (comp >= 0 || has(s, {"교체", "갈아", "변경", "교환", "change", "swap"}))) { bool other = false; for (int c = 3; c < NC; c++) other |= said[c]; if (!other) { said[1] = true; after[1] = s; neg[1] = has(s, NOT_AFTER); } }   // 피트 명령만 받을 때는 "교체"만 말해도 타이어로 본다
     if (said[1]) {
         bool pos; int where = place(1, pos);
+        {   // 타이어라는 말 앞에 자리를 여러 개 말했으면 그 자리들을 모두 고른다
+            size_t last = std::string::npos, from = 0;
+            for (auto &h : hits) if (h.cat == 1) last = h.pos;
+            if (last != std::string::npos) {
+                for (auto &h : hits) if (h.cat != 1 && h.pos < last) from = h.pos + h.len;
+                int g = cornerGroups(s.substr(from, last - from));
+                if (g) { where = g; pos = true; }
+            }
+        }
         if (neg[1]) a.tyres = 0;
         else if (!strict || comp >= 0 || pos || has(after[1], CHANGE) || has(s, {"new ", "change ", "swap ", "fresh ", "replace ", "새 타이", "four t", "4 t"})) {
             a.tyres = 1; a.compound = comp; a.fresh = worn100 || has(s, {"새 ", "새타이", "새걸", "새거", "새것", "새로", "세 타이", "세타이", "세걸", "세 걸", "세거", "세 거", "신품", "new", "fresh"});
@@ -366,8 +401,10 @@ static inline Plan plan(const Json::V &menu, const PitAsk &a) {
             std::string t = rowText(r, pick); if (chosen.find(t) == std::string::npos) add(chosen, t, ", ");
         }
         if (!found) { p.err = "피트 메뉴에 타이어 항목이 없습니다"; return p; }
-        const char *where = want == 15 ? "타이어 4개" : want == 3 ? "앞 타이어" : want == 12 ? "뒤 타이어" : want == 5 ? "왼쪽 타이어" : want == 10 ? "오른쪽 타이어"
-                          : want == 1 ? "앞 왼쪽 타이어" : want == 2 ? "앞 오른쪽 타이어" : want == 4 ? "뒤 왼쪽 타이어" : "뒤 오른쪽 타이어";
+        std::string whereS;
+        if (want == 15) whereS = "타이어 4개"; else if (want == 3) whereS = "앞 타이어"; else if (want == 12) whereS = "뒤 타이어"; else if (want == 5) whereS = "왼쪽 타이어"; else if (want == 10) whereS = "오른쪽 타이어";
+        else { static const char *one[4] = {"앞 왼쪽", "앞 오른쪽", "뒤 왼쪽", "뒤 오른쪽"}; for (int c = 0; c < 4; c++) if (want & (1 << c)) add(whereS, one[c], ", "); whereS += " 타이어"; }   // 자리를 따로따로 말한 경우
+        const char *where = whereS.c_str();
         if (!want) { add(p.show, "타이어 그대로", "  ·  "); add(p.say, "타이어 교체 안 함", ". "); }
         else {
             while (!chosen.empty() && chosen.back() == ' ') chosen.pop_back();
