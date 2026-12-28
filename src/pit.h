@@ -380,7 +380,7 @@ static inline Plan plan(const Json::V &menu, const PitAsk &a) {
         for (size_t i = 0; i < rows.size() && ri < 0; i++) { std::string n = rowName(rows[i]); if (n.find("DAMAGE") != std::string::npos || n.find("REPAIR") != std::string::npos) ri = (int)i; }
         if (ri < 0) { p.err = "피트 메뉴에 수리 항목이 없습니다"; return p; }
         int n = (int)rows[ri].get("settings").a.size();
-        if (n < 2) { add(p.show, "수리할 곳 없음", "  ·  "); add(p.say, "수리할 곳 없음", ". "); }
+        if (n < 2) { add(p.show, "대미지: 수리할 곳 없음", "  ·  "); add(p.say, "수리할 곳 없음", ". "); }
         else {
             // 선택지: 수리 금지 / 차체 수리 / 모두 수리 (영어: Do Not Repair / Repair Body / Repair All)
             int none = -1, body = -1, all = -1;
@@ -394,7 +394,7 @@ static inline Plan plan(const Json::V &menu, const PitAsk &a) {
             if (all < 0) all = n - 1;
             if (a.repair == 2 && body < 0) { p.err = "피트 메뉴에 차체 수리 항목이 없습니다"; return p; }
             int k = a.repair == 0 ? none : a.repair == 2 ? body : all; p.set.push_back({(size_t)ri, k});
-            add(p.show, "수리: " + rowText(rows[ri], k), "  ·  "); add(p.say, a.repair == 0 ? "수리 금지" : a.repair == 2 ? "차체 수리" : "모두 수리", ". ");
+            add(p.show, "대미지: " + rowText(rows[ri], k), "  ·  "); add(p.say, a.repair == 0 ? "수리 금지" : a.repair == 2 ? "차체 수리" : "모두 수리", ". ");
         }
     }
     for (auto &it : a.items) {
