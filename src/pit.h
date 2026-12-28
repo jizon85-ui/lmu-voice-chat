@@ -23,7 +23,7 @@ struct PitAsk {
     int corners = 15;              // 교체할 자리. 1 앞 왼쪽, 2 앞 오른쪽, 4 뒤 왼쪽, 8 뒤 오른쪽
     int compound = -1;             // 0 소프트, 1 미디엄, 2 하드, 3 웻
     bool fresh = false;            // "새 타이어", "100%"처럼 새것을 분명히 말했는가
-    int repair = -1;               // -1 말하지 않음, 0 안 함, 1 함
+    int repair = -1;               // -1 말하지 않음, 0 수리 금지, 1 모두 수리, 2 차체만 수리
     int brakes = -1;               // 브레이크 교체. -1 말하지 않음, 0 안 함, 1 함
     double ratio = -1;             // 연료 비율. 0보다 작으면 말하지 않음
     std::vector<PitItem> items;
@@ -55,7 +55,7 @@ static const Keys REPAIR = {"수리", "리페어", "고쳐", "고치", "repair",
 // 그 낱말 뒤에 오는 부정 (한국어는 뒤에, 영어는 앞뒤에 온다)
 static const Keys NOT_AFTER = {"그대로", "유지", "안 갈", "안갈", "갈지", "교체 안", "교체안", "교체하지", "교체 하지", "바꾸지", "안 바꿔", "안바꿔", "안 바꾸", "안바꾸",
                                "말고", "빼고", "없이", "필요 없", "필요없", "놔둬", "놔두", "냅둬", "하지 마", "하지마", "안 해", "안해", "안 함", "안함", "안 넣", "안넣", "넣지",
-                               "고치지", "변경 없", "변경없", "변경 안", "변경안", "변경하지", "변경 하지", "교환 안", "교환안", "교환하지", "노 체인지", "노체인지", "no change", "stay", "unchanged", "as is", "as they are", "don't change", "dont change", "not change"};
+                               "고치지", "금지", "변경 없", "변경없", "변경 안", "변경안", "변경하지", "변경 하지", "교환 안", "교환안", "교환하지", "노 체인지", "노체인지", "no change", "stay", "unchanged", "as is", "as they are", "don't change", "dont change", "not change"};
 static const Keys NOT_BEFORE = {"no ", "not ", "don't ", "dont ", "keep ", "without ", "leave ", "skip ", "same "};
 static const Keys CHANGE = {"교체", "변경", "교환", "체인지", "갈", "바꿔", "바꾸", "바꿀", "새 ", "새걸", "새거", "새로", "신품", "new", "change", "swap", "fresh", "replace", "put on"};
 
@@ -201,7 +201,7 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
     }
 
     // 수리
-    if (said[2]) a.repair = neg[2] ? 0 : 1;
+    if (said[2]) a.repair = neg[2] ? 0 : has(s, {"차체", "바디", "외관", "보디", "body"}) && !has(s, {"모두", "전부", "전체", "all", "everything"}) ? 2 : 1;
     // 브레이크 교체
     if (said[3]) { if (neg[3]) a.brakes = 0; else if (!strict || has(after[3], CHANGE) || has(s, {"new brake", "change brake", "replace brake", "swap brake"})) a.brakes = 1; }
     // 윙, 그릴, 타이어 압력, 브레이크 덕트: 숫자나 "올려/내려"가 있어야 명령으로 본다
@@ -382,8 +382,19 @@ static inline Plan plan(const Json::V &menu, const PitAsk &a) {
         int n = (int)rows[ri].get("settings").a.size();
         if (n < 2) { add(p.show, "수리할 곳 없음", "  ·  "); add(p.say, "수리할 곳 없음", ". "); }
         else {
-            int k = a.repair ? n - 1 : 0; p.set.push_back({(size_t)ri, k});
-            add(p.show, "수리 " + rowText(rows[ri], k), "  ·  "); add(p.say, a.repair ? "수리 함" : "수리 안 함", ". ");
+            // 선택지: 수리 금지 / 차체 수리 / 모두 수리 (영어: Do Not Repair / Repair Body / Repair All)
+            int none = -1, body = -1, all = -1;
+            for (int k = 0; k < n; k++) {
+                std::string t = lower(rowText(rows[ri], k));
+                if (none < 0 && (t.find("금지") != std::string::npos || t.find("안 함") != std::string::npos || t.find("not") != std::string::npos || t.find("no ") != std::string::npos || t.find("없") != std::string::npos)) none = k;
+                else if (body < 0 && (t.find("차체") != std::string::npos || t.find("바디") != std::string::npos || t.find("body") != std::string::npos)) body = k;
+                else if (all < 0 && (t.find("모두") != std::string::npos || t.find("전체") != std::string::npos || t.find("전부") != std::string::npos || t.find("all") != std::string::npos)) all = k;
+            }
+            if (none < 0) none = 0;
+            if (all < 0) all = n - 1;
+            if (a.repair == 2 && body < 0) { p.err = "피트 메뉴에 차체 수리 항목이 없습니다"; return p; }
+            int k = a.repair == 0 ? none : a.repair == 2 ? body : all; p.set.push_back({(size_t)ri, k});
+            add(p.show, "수리: " + rowText(rows[ri], k), "  ·  "); add(p.say, a.repair == 0 ? "수리 금지" : a.repair == 2 ? "차체 수리" : "모두 수리", ". ");
         }
     }
     for (auto &it : a.items) {
