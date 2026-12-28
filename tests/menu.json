@@ -1,0 +1,10 @@
+[{"PMC Value":0,"currentSetting":0,"default":0,"name":"DAMAGE:","settings":[{"text":"Do Not Repair"},{"text":"Repair Body"},{"text":"Repair All"}]},
+{"PMC Value":1,"currentSetting":0,"default":0,"name":"DRIVER:","settings":[{"text":"드라이버 \"J\""}]},
+{"PMC Value":4,"currentSetting":40,"default":40,"name":"VIRTUAL ENERGY:","settings":[{"text":"0%"},{"text":"5%"},{"text":"10%"},{"text":"15%"},{"text":"20%"},{"text":"25%"},{"text":"30%"},{"text":"35%"},{"text":"40%"},{"text":"45%"},{"text":"50%"},{"text":"55%"},{"text":"60%"},{"text":"65%"},{"text":"70%"},{"text":"75%"},{"text":"80%"},{"text":"85%"},{"text":"90%"},{"text":"95%"},{"text":"100%"}]},
+{"PMC Value":5,"currentSetting":2,"name":"FUEL RATIO:","settings":[{"text":"0.90"},{"text":"0.95"},{"text":"1.00"}]},
+{"PMC Value":12,"currentSetting":0,"name":"FL TIRE:","settings":[{"text":"No Change"},{"text":"New Soft"},{"text":"New Medium"},{"text":"New Hard"},{"text":"New Wet"},{"text":"Used Medium"}],"extra":{"a":[1,2.5,true,null]}},
+{"PMC Value":13,"currentSetting":0,"name":"FR TIRE:","settings":[{"text":"No Change"},{"text":"New Soft"},{"text":"New Medium"},{"text":"New Hard"},{"text":"New Wet"},{"text":"Used Medium"}]},
+{"PMC Value":14,"currentSetting":2,"name":"RL TIRE:","settings":[{"text":"No Change"},{"text":"New Soft"},{"text":"New Medium"},{"text":"New Hard"},{"text":"New Wet"},{"text":"Used Medium"}]},
+{"PMC Value":15,"currentSetting":0,"name":"RR TIRE:","settings":[{"text":"No Change"},{"text":"New Soft"},{"text":"New Medium"},{"text":"New Hard"},{"text":"New Wet"},{"text":"Used Medium"}]},
+{"PMC Value":16,"currentSetting":3,"name":"FL PRESS:","settings":[{"text":"130 kPa"},{"text":"131 kPa"},{"text":"132 kPa"},{"text":"133 kPa"}]},
+{"PMC Value":20,"currentSetting":0,"name":"REPLACE BRAKES:","settings":[{"text":"No"},{"text":"Yes"}]}]
