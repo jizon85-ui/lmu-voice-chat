@@ -154,6 +154,13 @@ int main(int argc, char **argv) {
         runKo("타이어 변경 없음", true, "타이어 그대로", {0, 0, 0, 0, 0});
         runKo("타이어 모두 교체", true, "타이어 4개 신규 미디엄", {1, 1, 1, 1, 1});
         runKo("좌측 전방 타이어 새걸로 교체", true, "앞 왼쪽 타이어 신규 미디엄 (나머지 그대로)", {4, 1, 0, 0, 0});
+        runKo("전반 좌측 타이어 세 타이어로 교체", true, "앞 왼쪽 타이어 신규 미디엄 (나머지 그대로)", {4, 1, 0, 0, 0});
+        runKo("후반 우측 타이어 교체", true, "뒤 오른쪽 타이어 신규 미디엄 (나머지 그대로)", {4, 0, 0, 0, 1});
+        for (auto &c : std::vector<std::pair<const char *, int>>{{"전방 우측, 후방 우측 타이어 교체", 10}, {"전방 우측 후방 우측 타이어 교체", 10}, {"전방 좌측 후방 우측 타이어 교체", 9}, {"앞 왼쪽하고 뒤 오른쪽 타이어 교체", 9},
+                {"전방 좌측 타이어 앞쪽 좌측 타이어만 교체", 1}, {"좌측 전방 타이어 새걸로 교체", 1}, {"앞 뒤 타이어 교체", 15}, {"왼쪽 오른쪽 앞 타이어 교체", 3}, {"전방 좌측, 전방 우측, 후방 좌측 타이어 교체", 7},
+                {"후방 우측 타이어 교체", 8}, {"우측 타이어만 교체", 10}, {"앞 타이어 교체", 3}, {"타이어 교체", 15}, {"연료 5랩 넣고 전방 우측, 후방 좌측 타이어 교체", 6}, {"뒤 타이어 압력 140, 전방 좌측 타이어 교체", 1},
+                {"전방 타이어 교체하고 뒤 타이어 압력 140", 3}, {"front left and rear right tyres change", 9}, {"front right, rear right tires new", 10}})
+            for (bool st : {false, true}) { PitAsk q = pit::parse(c.first, st); if (q.tyres != 1 || q.corners != c.second) { printf("FAIL corners %s strict=%d: tyres %d corners %d, want %d\n", c.first, st, q.tyres, q.corners, c.second); bad++; } }
         { pit::Plan q = pit::plan(ko, pit::parse("타이어 하드로 교체", true)); check(q.err == "하드 타이어가 피트 메뉴에 없습니다", "no hard: " + q.err); }
         runKo("뒤 타이어 웻", false, "뒤 타이어 신규 젖음 (나머지 그대로)", {4, 0, 0, 2, 2});
         runKo("연료 50% 넣고 브레이크 교체", true, "연료 50% 5 랩  ·  브레이크 교체 예", {4, 1, 0, 1, 0});
@@ -175,7 +182,7 @@ int main(int argc, char **argv) {
         item("모두 수리", "대미지: 수리할 곳 없음");
         { Json::V d = ko; Json::V *st = d.a[0].find("settings"); Json::V one = st->a[0]; st->a.clear(); for (const char *x : {"수리 금지", "모두 수리", "차체 수리"}) { one.find("text")->s = x; st->a.push_back(one); }
           auto dm = [&](const char *text, const char *show) { pit::Plan q = pit::plan(d, pit::parse(text, true)); check(q.err.empty() && q.show == show, std::string("damage: ") + text + " -> " + q.show + q.err); };
-          dm("수리 금지", "대미지: 수리 금지"); dm("대미지 수리 금지", "대미지: 수리 금지"); dm("모두 수리", "대미지: 모두 수리"); dm("차체 수리", "대미지: 차체 수리"); dm("차체만 수리해", "대미지: 차체 수리"); dm("수리", "대미지: 모두 수리"); dm("수리하지 마", "대미지: 수리 금지"); }
+          dm("수리 금지", "대미지: 수리 금지"); dm("대미지 수리 금지", "대미지: 수리 금지"); dm("모두 수리", "대미지: 모두 수리"); dm("차체 수리", "대미지: 차체 수리"); dm("차체만 수리해", "대미지: 차체 수리"); dm("섀시 수리", "대미지: 차체 수리"); dm("데미지 샤스 수리", "대미지: 차체 수리"); dm("데미지 수리 모두 수리", "대미지: 모두 수리"); dm("데미지 수리 금지", "대미지: 수리 금지"); dm("수리", "대미지: 모두 수리"); dm("수리하지 마", "대미지: 수리 금지"); }
         { pit::Plan q = pit::plan(ko, pit::parse("타이어 압력 20", true)); check(q.err == "타이어 압력: 136에서 142 사이로 말해 주세요", "range: " + q.err); }
         { Json::V inv = ko; for (int i = 5; i <= 8; i++) inv.a[i].find("currentSetting")->s = "3";   // INVALID가 골라져 있어도 그것을 유지하지 않는다
           pit::Plan q = pit::plan(inv, pit::parse("타이어 교체", true)); bool ok = q.err.empty(); for (auto &x : q.set) ok = ok && x.second == 1; check(ok, "INVALID is never picked: " + q.show); }
