@@ -182,7 +182,7 @@ static inline PitAsk parse(const std::string &heard, bool strict) {
     else {
         const Num *pick = nullptr;
         for (auto &n : nums) if (mine(n) && n.unit) { pick = &n; break; }
-        if (!pick && (said[0] || !strict)) for (auto &n : nums) if (mine(n)) { pick = &n; break; }
+        if (!pick && said[0]) for (auto &n : nums) if (mine(n)) { pick = &n; break; }   // 단위 없는 숫자는 연료라고 말했을 때만 받는다 (잘못 들은 숫자만으로 바꾸지 않기 위해서)
         bool full = has(s, {"가득", "만땅", "꽉", "fill it up", "fill up"}) || (said[0] && has(s, {"풀", "최대", "full", "max", "다 채", "끝까지"}));
         if (pick && (said[0] || !strict || pick->unit == 'L')) { a.fuel = 1; a.fuelNum = pick->v; a.fuelUnit = pick->unit; }
         else if (full && (said[0] || !strict)) a.fuel = 2;
@@ -300,12 +300,13 @@ static inline Plan plan(const Json::V &menu, const PitAsk &a) {
     }
     if (a.tyres >= 0) {
         // 게임 언어에 따라 글자가 다르다 (영어 "New Medium", 한국어 "신규 미디엄")
-        static const Keys COMP[] = {{"soft", "소프트"}, {"medium", "미디엄", "미디움"}, {"hard", "하드"}, {"wet", "rain", "웨트", "웻", "레인"}};
+        static const Keys COMP[] = {{"soft", "소프트"}, {"medium", "미디엄", "미디움"}, {"hard", "하드"}, {"wet", "rain", "웨트", "웻", "레인", "젖음", "젖은", "우천"}};
         static const char *COMP_KO[] = {"소프트", "미디엄", "하드", "웻"};
         auto isComp = [](const std::string &t, int c) { for (auto *k : COMP[c]) if (t.find(k) != std::string::npos) return true; return false; };
         auto isNew = [](const std::string &t) { return t.find("new") != std::string::npos || t.find("신규") != std::string::npos || t.find("새 ") != std::string::npos || t.find("신품") != std::string::npos; };
         auto isUsed = [](const std::string &t) { return t.find("used") != std::string::npos || t.find("중고") != std::string::npos || t.find("사용") != std::string::npos; };
-        auto isMixed = [](const std::string &t) { return t.find("mixed") != std::string::npos || t.find("혼합") != std::string::npos; };
+        // 고르면 안 되는 선택지: 요약 줄의 "혼합 타이어", 게임이 채워 둔 "INVALID"
+        auto isMixed = [](const std::string &t) { return t.find("mixed") != std::string::npos || t.find("혼합") != std::string::npos || t.find("invalid") != std::string::npos || t.empty(); };
         int want = a.tyres ? a.corners : 0, found = 0; std::string chosen, prefer;
         auto isTyre = [](const std::string &n) { return (n.find("TIRE") != std::string::npos || n.find("TYRE") != std::string::npos) && n.find("PRESS") == std::string::npos; };
         auto maskOf = [](const std::string &n) {

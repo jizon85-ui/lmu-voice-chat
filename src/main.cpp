@@ -47,7 +47,7 @@ extern "C" {
 using std::string; using std::vector; using std::wstring;
 
 #define APP_NAME L"LMU Voice Chat"
-#define APP_VERSION L"1.4.2"
+#define APP_VERSION L"1.4.3"
 #define IDR_VAD 101
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_LOG, WM_APP_OVERLAY, WM_APP_PROGRESS, WM_APP_GAME, WM_APP_UPDATED, WM_APP_UPDATE_FOUND, WM_APP_UPDATE_FAILED, WM_APP_LOGIN };
 enum { ID_CAPTURE = 1001, ID_MIC, ID_WAIT, ID_SPEAK, ID_OVERLAY, ID_TEST, ID_VOLUME, ID_MODEL, ID_KEY_SAVE, ID_KEY_OPEN, ID_OUT, ID_SOUND_TEST, ID_UPDATE, ID_KEEPMIC, ID_USE };
@@ -506,7 +506,12 @@ static const char *GEM_HEAD =
     "If there is no intelligible speech, set language to none and leave heard and message empty.";
 static const char *GEM_PIT =   // 피트 명령도 받을 때만 덧붙인다
     " The driver may instead give a pit stop order about fuel, tyres or repairs (for example: 기름 8랩, 연료 60퍼센트, 연료 비율 0.9, 앞 타이어 교체, 타이어 변경 없음, 타이어 압력 140, 후방 윙 4.8, 브레이크 교체). "
-    "Transcribe it into `heard` the same way, and always write numbers in `heard` as digits (50, not 오십 or fifty).";
+    "Transcribe it into `heard` the same way, and always write numbers in `heard` as digits (50, not 오십 or fifty). "
+    "In these orders the number is what matters most, so listen to it carefully and keep the unit that was spoken (랩, 퍼센트, 리터). "
+    "Korean drivers say the number before the unit either as Sino-Korean numerals (일 이 삼 사 오 육 칠 팔 구 십: 팔 랩 = 8랩, 십 랩 = 10랩, 십오 랩 = 15랩, 이십 랩 = 20랩) "
+    "or as native numerals (한 랩 = 1랩, 두 랩 = 2랩, 세 랩 = 3랩, 네 랩 = 4랩, 다섯 랩 = 5랩, 여섯 랩 = 6랩, 일곱 랩 = 7랩, 여덟 랩 = 8랩, 아홉 랩 = 9랩, 열 랩 = 10랩). "
+    "Always transcribe the whole order including its first word (연료, 기름, 타이어 ...): 연료 다섯 랩 is written 연료 5랩, not 15. A single syllable such as 팔, 이, 삼, 오, 육, 칠, 구 before 랩 is a one-digit number: 팔 랩 is 8랩, never 80 or 20. "
+    "Never drop the unit and never round or change the number.";
 static const char *GEM_HEAD2 = "\"}]},"
     "\"contents\":[{\"role\":\"user\",\"parts\":[{\"inline_data\":{\"mime_type\":\"audio/wav\",\"data\":\"";
 static bool gemThinkParam = true;   // 생각 단계를 최소로 줄이는 설정. 모델이 거부하면 빼고 다시 보낸다
